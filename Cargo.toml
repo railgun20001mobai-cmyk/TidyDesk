@@ -5,6 +5,9 @@ edition = "2021"
 description = "TidyDesk - 桌面图标收纳面板（Rust + GPUI 重构实验版）"
 license = "GPL-3.0"
 
+[build-dependencies]
+embed-resource = "3.0"
+
 [dependencies]
 gpui = "0.3.0"
 gpui_platform = "0.3.0"

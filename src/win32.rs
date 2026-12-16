@@ -572,6 +572,70 @@ pub fn left_button_down() -> bool {
     unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 }
 }
 
+/// 为面板窗口设置内嵌图标（任务栏/Alt+Tab 大图标与小图标），只执行一次。
+pub fn apply_window_icon(hwnd_raw: isize) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, LoadImageW, SendMessageW, SetClassLongPtrW, GCLP_HICON, GCLP_HICONSM,
+        ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON, SM_CYICON,
+        SM_CYSMICON, WM_SETICON,
+    };
+    static APPLIED: AtomicBool = AtomicBool::new(false);
+    if hwnd_raw <= 0 || APPLIED.load(Ordering::Relaxed) {
+        return;
+    }
+    unsafe {
+        let Ok(hinst) = GetModuleHandleW(None) else { return };
+        let hinst = HINSTANCE(hinst.0);
+        let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
+        let res = PCWSTR(1 as *const u16);
+        let mut applied = false;
+        if let Ok(h) = LoadImageW(
+            Some(hinst),
+            res,
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXICON),
+            GetSystemMetrics(SM_CYICON),
+            LR_DEFAULTCOLOR,
+        ) {
+            if !h.0.is_null() {
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_BIG as usize)),
+                    Some(LPARAM(h.0 as isize)),
+                );
+                let _ = SetClassLongPtrW(hwnd, GCLP_HICON, h.0 as isize);
+                applied = true;
+            }
+        }
+        if let Ok(h) = LoadImageW(
+            Some(hinst),
+            res,
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_DEFAULTCOLOR,
+        ) {
+            if !h.0.is_null() {
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(ICON_SMALL as usize)),
+                    Some(LPARAM(h.0 as isize)),
+                );
+                let _ = SetClassLongPtrW(hwnd, GCLP_HICONSM, h.0 as isize);
+                applied = true;
+            }
+        }
+        if applied {
+            APPLIED.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
 /// 强制置顶（WS_EX_TOPMOST 已在创建时带上，这里兜底）。
 pub fn set_topmost(hwnd_raw: isize) {
     use windows::Win32::UI::WindowsAndMessaging::{

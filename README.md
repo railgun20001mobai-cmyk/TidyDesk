@@ -3,7 +3,7 @@
 <div align="center">
 
 把桌面图标收进一块贴边面板，桌面本身保持干净。
-鼠标移到屏幕角落（或按自定义热键、点托盘图标）唤出面板，打开文件、进入目录、分类筛选、应用组、新建与重命名都在这一处完成。
+鼠标移到屏幕角落（或按自定义热键、点托盘图标）唤出面板，打开文件、进入目录、分类筛选、应用组、新建与重命名都在这一处完成。窗口/任务栏、托盘与可执行文件统一使用重新绘制的蓝底白字「TD」多尺寸图标。
 
 ![license](https://img.shields.io/badge/license-GPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows-blue) ![framework](https://img.shields.io/badge/GPUI-0.3-0ea5e9) ![rust](https://img.shields.io/badge/Rust-1.100%2B-orange)
 
@@ -55,6 +55,7 @@ src/
 ```
 
 - **窗口**：GPUI `WindowKind::PopUp` + `WindowBackgroundAppearance::Blurred` + 透明标题栏，获得无边框/置顶/不占任务栏/圆角/毛玻璃；滑入滑出由 `SetWindowPos` 逐帧位移实现，与 easyDesktop-tauri 使用同一套目标矩形与滑出方向公式。GPUI 创建的窗口带有不可见的系统边框（客户区相对外框内缩约 12px），`win32::set_window_rect` / `move_window` 会按实际内缩量换算外框坐标，使**客户区**与 easyDesktop 面板矩形逐像素重合。
+- **系统图标**：`build.rs` 通过 `embed-resource` 将 `assets/icon.ico`（16/20/24/32/40/48/64/128/256 多尺寸）嵌入可执行文件资源，任务管理器/资源管理器可直接读取；窗口创建后通过 `WM_SETICON` 与窗口类图标设置大/小图标，托盘使用同一内嵌资源加载小图标。
 - **界面还原**：嵌入原版界面字体 MiSans Semibold（由原版 `MiSans-Semibold.woff` 转为 TTF）与 3Z 主题字体 `zzz_font.ttf`（SDK_SC_Web），以及 FontAwesome 6 Solid（由原版网页字体转换，用于菜单/头部/对话框图标）、主题预览图与 3Z 背景图；所有尺寸按原版 CSS（px）× 缩放比 `scale/100` 计算，菜单、对话框、设置模态框、列表行高、网格间距、缩放与字体对齐 easyDesktop-tauri；背景模式、灰显原因提示、单击延迟/双击动作、热键录制流程与自定义主题变量映射均对照原版 JS/CSS 实现。
 - **动效与帧率**：时长与缓动对齐原版 `frame.css` / `01-core.js` —— 面板滑入 340ms / 滑出 240ms（`ease-enter` / `ease-exit`），设置面板 300ms 淡入右移至位，对话框 300ms `springIn` 关键帧（透明度 + 上移回弹），右键菜单 110ms `quickIn`，分类/目录切换即时生效并做 190ms 淡入归位（快速滚轮/点击切换时从当前透明度与位移平滑接续，避免重置闪烁导致抽搐），分类栏选中高亮框 160ms 纵向滑动到新分类（首尾循环切换改为淡入），网格/列表视图点击后立即切换布局并做 150ms 短淡入 + 子项 100ms 错峰落入（步进 6ms、上限 48ms；连续点击从当前透明度接续，不再等待退场），网格悬停卡片上移 150ms + 图标放大 6% 200ms，设置开关 knob 200ms 过渡，拖拽重排让位 FLIP 600ms；缓动为原版同款三次贝塞尔（牛顿迭代求解）。帧调度改用 `window.request_animation_frame()` 与垂直同步对齐逐帧渲染，不再依赖 16ms tick 的 `notify` 节拍（避免节拍错位掉帧）；窗口滑入滑出使用 `SWP_NOREDRAW` 仅位移不触发重复重绘；release 使用 `opt-level = 3` 提升每帧构建速度。
 - **内存**：没有 WebView2、Chromium 渲染进程、JS 堆与 base64 预览字符串；图标、缩略图落盘缓存，GPUI 只在需要时重绘（16ms tick 仅处理事件/热区/自动收起与动画状态，逐帧重绘由 `request_animation_frame` 驱动）。

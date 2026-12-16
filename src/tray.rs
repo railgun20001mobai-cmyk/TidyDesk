@@ -13,9 +13,10 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
-    GetCursorPos, GetMessageW, LoadIconW, PostMessageW, PostQuitMessage, RegisterClassW,
-    SetForegroundWindow, TrackPopupMenu, TranslateMessage, HICON, IDI_APPLICATION, MF_STRING, MSG,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_DESTROY,
+    GetCursorPos, GetMessageW, GetSystemMetrics, LoadIconW, LoadImageW, PostMessageW,
+    PostQuitMessage, RegisterClassW, SetForegroundWindow, TrackPopupMenu, TranslateMessage,
+    HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, MF_STRING, MSG, SM_CXSMICON,
+    SM_CYSMICON, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, WM_APP, WM_COMMAND, WM_DESTROY,
     WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_OVERLAPPED,
 };
 
@@ -85,6 +86,27 @@ unsafe fn show_menu(hwnd: HWND) {
     let _ = DestroyMenu(menu);
 }
 
+/// 加载内嵌图标资源（icon.rc 中资源 ID 1）；失败时退回系统默认应用图标
+unsafe fn app_icon() -> HICON {
+    if let Ok(hinst) = GetModuleHandleW(None) {
+        let cx = GetSystemMetrics(SM_CXSMICON);
+        let cy = GetSystemMetrics(SM_CYSMICON);
+        if let Ok(h) = LoadImageW(
+            Some(HINSTANCE(hinst.0)),
+            PCWSTR(1 as *const u16),
+            IMAGE_ICON,
+            cx,
+            cy,
+            LR_DEFAULTCOLOR,
+        ) {
+            if !h.0.is_null() {
+                return HICON(h.0);
+            }
+        }
+    }
+    LoadIconW(None, IDI_APPLICATION).unwrap_or(HICON::default())
+}
+
 unsafe fn notify_data(hwnd: HWND, tip: &str) -> NOTIFYICONDATAW {
     let mut nid = NOTIFYICONDATAW::default();
     nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
@@ -92,7 +114,7 @@ unsafe fn notify_data(hwnd: HWND, tip: &str) -> NOTIFYICONDATAW {
     nid.uID = TRAY_ID;
     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.uCallbackMessage = TRAY_CALLBACK_MSG;
-    nid.hIcon = LoadIconW(None, IDI_APPLICATION).unwrap_or(HICON::default());
+    nid.hIcon = app_icon();
     wide_buf(tip, &mut nid.szTip);
     nid
 }

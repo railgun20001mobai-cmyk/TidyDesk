@@ -4577,6 +4577,7 @@ dependencies = [
 name = "tidydesk"
 version = "0.1.0"
 dependencies = [
+ "embed-resource",
  "gpui",
  "gpui_platform",
  "image",

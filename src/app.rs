@@ -851,6 +851,14 @@ impl TidyApp {
     pub fn tick(&mut self, cx: &mut Context<Self>) {
         let mut dirty = false;
 
+        // 窗口创建后尽早设置任务栏图标（隐藏启动时也确保任务栏/Alt+Tab 有图标）
+        if self.hwnd.is_none() {
+            self.hwnd = win32::find_window_by_title(win32::PANEL_TITLE);
+        }
+        if let Some(h) = self.hwnd {
+            win32::apply_window_icon(h);
+        }
+
         // 1. 处理跨线程事件
         for ev in crate::events::drain() {
             match ev {
@@ -1191,6 +1199,7 @@ impl TidyApp {
             self.show_pending = true;
             return;
         };
+        win32::apply_window_icon(hwnd);
         self.show_pending = false;
         self.visible_window = true;
         self.shown_at = Instant::now();
