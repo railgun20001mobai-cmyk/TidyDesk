@@ -389,6 +389,49 @@ impl TidyApp {
         } else {
             (0.0, dir * 52.0)
         };
+        // 分类栏选中高亮框：在相邻分类间滑动；首尾循环切换时改为淡入，避免跨过整列
+        let layout = self.compute_layout(self.view_w, self.view_h);
+        let old_row_y = layout
+            .category_rows
+            .iter()
+            .find(|(n, _)| n == &self.current_class)
+            .map(|(_, r)| r.y);
+        let new_row_y = layout
+            .category_rows
+            .iter()
+            .find(|(n, _)| n == &name)
+            .map(|(_, r)| r.y);
+        let wrap = names.len() > 2
+            && ((cur_i == 0 && tgt_i == names.len() - 1)
+                || (cur_i == names.len() - 1 && tgt_i == 0));
+        let (cur_y, cur_alpha) = if let Some(a) = &self.cat_anim {
+            let e = crate::motion::ease_enter(crate::motion::progress_ms(
+                a.start,
+                crate::motion::DUR_CAT_HL,
+            ));
+            (
+                a.from_y + (a.to_y - a.from_y) * e,
+                a.from_alpha + (a.to_alpha - a.from_alpha) * e,
+            )
+        } else {
+            (old_row_y.unwrap_or(0.0), 1.0)
+        };
+        self.cat_anim = new_row_y.map(|ny| {
+            let (from_y, from_alpha) = if wrap {
+                (ny, 0.0)
+            } else if old_row_y.is_some() || self.cat_anim.is_some() {
+                (cur_y, cur_alpha)
+            } else {
+                (ny, 0.0)
+            };
+            CatHighlightAnim {
+                start: Instant::now(),
+                from_y,
+                to_y: ny,
+                from_alpha,
+                to_alpha: 1.0,
+            }
+        });
         self.current_class = name;
         self.selected.clear();
         self.scroll_y = 0.0;

@@ -21,6 +21,8 @@ pub const DUR_ITEM_IN: f32 = 100.0;
 pub const ITEM_STAGGER_STEP: f32 = 6.0;
 pub const ITEM_STAGGER_MAX: f32 = 48.0;
 pub const DUR_MENU: f32 = 110.0;
+/// 分类栏选中高亮框切换动效
+pub const DUR_CAT_HL: f32 = 160.0;
 pub const DUR_HOVER_MOVE: f32 = 150.0;
 pub const DUR_HOVER_ICON: f32 = 200.0;
 

@@ -563,6 +563,47 @@ impl TidyApp {
         } else {
             rgb(0x000000).opacity(0.03).into()
         };
+        // 选中高亮框单独成层绘制在文字下方：切换分类时在行间滑动（首尾循环时淡入）
+        if let Some((_, ar)) = layout
+            .category_rows
+            .iter()
+            .find(|(n, _)| n == &self.current_class)
+        {
+            let (hl_y, hl_alpha) = if let Some(a) = &self.cat_anim {
+                let e = crate::motion::ease_enter(crate::motion::progress_ms(
+                    a.start,
+                    crate::motion::DUR_CAT_HL,
+                ));
+                (
+                    a.from_y + (a.to_y - a.from_y) * e,
+                    a.from_alpha + (a.to_alpha - a.from_alpha) * e,
+                )
+            } else {
+                (ar.y, 1.0)
+            };
+            out.push(
+                div()
+                    .absolute()
+                    .left(px(ar.x))
+                    .top(px(hl_y))
+                    .w(px(ar.w))
+                    .h(px(ar.h))
+                    .rounded(px(9.0 * z))
+                    .bg(active_bg)
+                    .opacity(hl_alpha)
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(0.0))
+                            .top(px(9.0 * z))
+                            .w(px(3.0 * z))
+                            .h(px(ar.h - 18.0 * z))
+                            .rounded(px(2.0 * z))
+                            .bg(pal.class_active),
+                    )
+                    .into_any_element(),
+            );
+        }
         for (name, r) in &layout.category_rows {
             let active = &self.current_class == name;
             let hovered = matches!(&self.hover, Some(HoverState::Category(n)) if n == name);
@@ -578,9 +619,7 @@ impl TidyApp {
                 .px(px(12.0 * z))
                 .rounded(px(9.0 * z))
                 .cursor_pointer()
-                .bg(if active {
-                    active_bg
-                } else if hovered {
+                .bg(if !active && hovered {
                     hover_bg
                 } else {
                     TRANSPARENT
@@ -598,18 +637,6 @@ impl TidyApp {
                 } else {
                     class_color
                 });
-            if active {
-                btn = btn.child(
-                    div()
-                        .absolute()
-                        .left(px(0.0))
-                        .top(px(9.0 * z))
-                        .w(px(3.0 * z))
-                        .h(px(r.h - 18.0 * z))
-                        .rounded(px(2.0 * z))
-                        .bg(pal.class_active),
-                );
-            }
             btn = btn.child(div().whitespace_nowrap().truncate().child(name.clone()));
             out.push(btn.into_any_element());
         }

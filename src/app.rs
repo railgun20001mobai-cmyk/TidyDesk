@@ -340,6 +340,17 @@ pub struct ScrollDrag {
     pub grab: f32,
 }
 
+/// 分类栏选中高亮框动画：在相邻分类间纵向滑动；首尾循环切换时改为淡入
+#[derive(Clone, Debug)]
+pub struct CatHighlightAnim {
+    pub start: Instant,
+    /// 起始/目标纵向位置（与布局同一坐标系）
+    pub from_y: f32,
+    pub to_y: f32,
+    pub from_alpha: f32,
+    pub to_alpha: f32,
+}
+
 /// 设置面板滑杆拖拽状态（按住后随鼠标水平移动连续调节）
 #[derive(Clone, Copy, Debug)]
 pub struct SliderDrag {
@@ -462,6 +473,8 @@ pub struct TidyApp {
     pub scroll_drag: Option<ScrollDrag>,
     /// 设置面板滑杆拖拽
     pub settings_slider_drag: Option<SliderDrag>,
+    /// 分类栏选中高亮框切换动画
+    pub cat_anim: Option<CatHighlightAnim>,
     /// 侧栏分类滚轮累计（单位：系统滚轮行数），凑够一个刻度才切换，避免一次轻滚跳过多个分类
     pub sidebar_wheel_accum: f32,
     /// 侧栏分类上一次因滚轮切换的时刻（短冷却，合并同一格滚轮拆出的多个事件）
@@ -788,6 +801,7 @@ impl TidyApp {
             pending_reload_at: None,
             scroll_drag: None,
             settings_slider_drag: None,
+            cat_anim: None,
             sidebar_wheel_accum: 0.0,
             sidebar_wheel_step_at: None,
         };
@@ -890,6 +904,12 @@ impl TidyApp {
         if let Some(a) = &self.page_in {
             if a.start.elapsed().as_secs_f32() * 1000.0 >= crate::motion::DUR_PAGE_IN {
                 self.page_in = None;
+                dirty = true;
+            }
+        }
+        if let Some(a) = &self.cat_anim {
+            if a.start.elapsed().as_secs_f32() * 1000.0 >= crate::motion::DUR_CAT_HL {
+                self.cat_anim = None;
                 dirty = true;
             }
         }
@@ -1120,7 +1140,7 @@ impl TidyApp {
                 return true;
             }
         }
-        if self.page_in.is_some() {
+        if self.page_in.is_some() || self.cat_anim.is_some() {
             return true;
         }
         if !self.anims.is_empty() {
@@ -1212,6 +1232,7 @@ impl TidyApp {
         self.page_in = None;
         self.scroll_drag = None;
         self.settings_slider_drag = None;
+        self.cat_anim = None;
         self.sidebar_wheel_accum = 0.0;
         self.sidebar_wheel_step_at = None;
         self.hover_anims.clear();
