@@ -5,7 +5,7 @@
 把桌面图标收进一块贴边面板，桌面本身保持干净。
 鼠标移到屏幕角落（或按自定义热键、点托盘图标）唤出面板，打开文件、进入目录、分类筛选、应用组、新建与重命名都在这一处完成。窗口/任务栏、托盘与可执行文件统一使用重新绘制的蓝底白字「TD」多尺寸图标。
 
-![license](https://img.shields.io/badge/license-GPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows-blue) ![framework](https://img.shields.io/badge/GPUI-0.3-0ea5e9) ![rust](https://img.shields.io/badge/Rust-1.100%2B-orange)
+![license](https://img.shields.io/badge/license-GPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows-blue) ![framework](https://img.shields.io/badge/GPUI-0.3-0ea5e9) ![rust](https://img.shields.io/badge/Rust-1.100%2B-orange) ![version](https://img.shields.io/badge/version-1.0.0-blueviolet)
 
 </div>
 
@@ -54,6 +54,8 @@ src/
 └── assets.rs      内嵌文件类型图标、主题预览图、3Z 背景图、FontAwesome 图标字体与空表格模板（AssetSource）
 ```
 
+打包相关：`installer/TidyDesk.nsi`（安装/更新安装器脚本）、`installer/TidyDeskUninstaller.nsi`（独立卸载器脚本）、`scripts/package.ps1`（按 Cargo.toml 版本一键构建安装/更新包、卸载器与 SHA256 校验文件）。
+
 - **窗口**：GPUI `WindowKind::PopUp` + `WindowBackgroundAppearance::Blurred` + 透明标题栏，获得无边框/置顶/不占任务栏/圆角/毛玻璃；滑入滑出由 `SetWindowPos` 逐帧位移实现，与 easyDesktop-tauri 使用同一套目标矩形与滑出方向公式。GPUI 创建的窗口带有不可见的系统边框（客户区相对外框内缩约 12px），`win32::set_window_rect` / `move_window` 会按实际内缩量换算外框坐标，使**客户区**与 easyDesktop 面板矩形逐像素重合。
 - **系统图标**：`build.rs` 通过 `embed-resource` 将 `assets/icon.ico`（16/20/24/32/40/48/64/128/256 多尺寸）嵌入可执行文件资源，任务管理器/资源管理器可直接读取；窗口创建后通过 `WM_SETICON` 与窗口类图标设置大/小图标，托盘使用同一内嵌资源加载小图标。
 - **界面还原**：嵌入原版界面字体 MiSans Semibold（由原版 `MiSans-Semibold.woff` 转为 TTF）与 3Z 主题字体 `zzz_font.ttf`（SDK_SC_Web），以及 FontAwesome 6 Solid（由原版网页字体转换，用于菜单/头部/对话框图标）、主题预览图与 3Z 背景图；所有尺寸按原版 CSS（px）× 缩放比 `scale/100` 计算，菜单、对话框、设置模态框、列表行高、网格间距、缩放与字体对齐 easyDesktop-tauri；背景模式、灰显原因提示、单击延迟/双击动作、热键录制流程与自定义主题变量映射均对照原版 JS/CSS 实现。
@@ -76,9 +78,24 @@ cargo build --release # 发布：默认隐藏启动，常驻托盘
 - 托盘图标左键 = 呼出/收起，右键 = 呼出、设置、退出。
 - 配置/分类/应用组/图标缓存都在数据目录，随程序迁移即可。
 
+## 📦 下载、安装、更新与卸载
+
+正式发布包在 [GitHub Releases](https://github.com/railgun20001mobai-cmyk/TidyDesk/releases)：
+
+| 发布文件 | 用途 |
+| --- | --- |
+| `TidyDesk_<version>_x64-setup.exe` | 安装 / 更新程序（安装到当前用户目录，支持直接覆盖更新） |
+| `TidyDesk_<version>_x64-uninstaller.exe` | 独立卸载程序（丢失安装目录卸载器时也可彻底卸载） |
+| `SHA256SUMS.txt` | 发布包校验值 |
+
+- **安装**：双击 `setup.exe`，默认安装到 `%LOCALAPPDATA%\Programs\TidyDesk`（可自选目录），创建桌面与开始菜单快捷方式；程序、配置、分类、缓存、日志全部保存在安装目录内。
+- **更新**：以后发布新版本时，直接下载新版 `setup.exe` 运行即可。安装器会检测已安装路径，自动结束正在运行的 TidyDesk，原地覆盖程序文件与卸载器，并完整保留 `config.json`、`user_class.json`、`user_groups.json`、`cl_data.json`、`background/`、`desktopICO/`、`custom_ico/`、`preview/` 等用户数据，无需先卸载旧版本；也支持静默参数 `/S`。
+- **卸载**：运行安装目录里的 `uninstall.exe`、Windows“设置 → 应用”里的 TidyDesk，或单独下载的 `uninstaller.exe`。卸载会彻底删除程序、全部用户数据、缓存、日志、快捷方式、开机自启项与卸载注册表信息，不留残留。
+- **发版流程**：每次改动发布正式版时，先更新 `Cargo.toml` 的 `version` 与版本改动说明，运行 `scripts/package.ps1`（需要 NSIS 3 的 `makensis`，可用环境变量 `TIDYDESK_MAKENSIS` 指定路径）生成 `dist/` 下的安装/更新包、独立卸载器与 `SHA256SUMS.txt`，再打标签并上传到 GitHub Releases。
+
 ## ⚠️ 当前差异与后续可完善
 
-这是实验性下游版本，主要界面与功能已对齐 easyDesktop-tauri，仍有以下已知差异：
+这是下游重写版本，主要界面与功能已对齐 easyDesktop-tauri，仍有以下已知差异：
 
 - GPUI Styled 暂不支持 transform/scale，原版依赖缩放的动画改用透明度 + 位移近似：面板/页签切换的缩放、对话框 `springIn` 的 scale 回弹、分类翻页的水平位移缩放、选中项 pop 缩放等；按钮按下 `scale(.97)` 与弹层关闭淡出未实现
 - 组视图内拖拽出组与组内拖拽排序未实现（可用右键「从组中移除」）
