@@ -457,6 +457,10 @@ pub struct TidyApp {
     pub selected: HashSet<String>,
     pub selection_anchor: Option<String>,
     pub scroll_y: f32,
+    /// 鼠标滚轮平滑滚动目标（scroll_y 每帧按指数缓动逼近它）
+    pub scroll_target: f32,
+    /// 平滑滚动上一帧的时间戳；None 表示当前没有滚动动画
+    pub scroll_anim_last: Option<Instant>,
     pub hover: Option<HoverState>,
     pub press: Option<PressState>,
     pub marquee: Option<MarqueeState>,
@@ -793,6 +797,7 @@ impl TidyApp {
                 this.search_query = q;
                 this.recompute_visible();
                 this.scroll_y = 0.0;
+                this.sync_scroll_target();
                 cx.notify();
             }
         });
@@ -831,6 +836,8 @@ impl TidyApp {
             selected: HashSet::new(),
             selection_anchor: None,
             scroll_y: 0.0,
+            scroll_target: 0.0,
+            scroll_anim_last: None,
             hover: None,
             press: None,
             marquee: None,
@@ -1259,6 +1266,62 @@ impl TidyApp {
         }
     }
 
+    /// 立即同步滚动目标到当前 scroll_y 并取消平滑滚动（用于重置/滚动条拖拽等直接定位）
+    pub fn sync_scroll_target(&mut self) {
+        self.scroll_target = self.scroll_y;
+        self.scroll_anim_last = None;
+    }
+
+    /// 内容区滚轮滚动：累积目标位置，由渲染帧平滑逼近，形成图标随滚轮滑过去的效果
+    pub fn wheel_scroll_content(&mut self, down: f32, max_scroll: f32, cx: &mut Context<Self>) {
+        if max_scroll <= 0.0 || down == 0.0 {
+            return;
+        }
+        if self.scroll_anim_last.is_none() {
+            self.scroll_target = self.scroll_y;
+        }
+        let new_target = (self.scroll_target + down).clamp(0.0, max_scroll);
+        let changed = (new_target - self.scroll_target).abs() > 0.01
+            || (new_target - self.scroll_y).abs() > 0.01;
+        self.scroll_target = new_target;
+        if crate::motion::reduced_motion() {
+            self.scroll_y = new_target;
+            self.scroll_anim_last = None;
+        } else if (new_target - self.scroll_y).abs() <= 0.01 {
+            self.scroll_y = new_target;
+            self.scroll_anim_last = None;
+        } else if self.scroll_anim_last.is_none() {
+            self.scroll_anim_last = Some(Instant::now());
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
+    /// 每帧推进滚轮平滑滚动：时间无关的指数缓动（约 40ms 时间常数）
+    pub fn advance_scroll_animation(&mut self) {
+        let Some(last) = self.scroll_anim_last else {
+            return;
+        };
+        let now = Instant::now();
+        let dt = now.duration_since(last).as_secs_f32().clamp(0.0001, 0.05);
+        if crate::motion::reduced_motion() {
+            self.scroll_y = self.scroll_target;
+            self.scroll_anim_last = None;
+            return;
+        }
+        let diff = self.scroll_target - self.scroll_y;
+        const TAU_SECS: f32 = 0.04;
+        let k = 1.0 - (-dt / TAU_SECS).exp();
+        self.scroll_y += diff * k;
+        if (self.scroll_target - self.scroll_y).abs() <= 0.4 {
+            self.scroll_y = self.scroll_target;
+            self.scroll_anim_last = None;
+        } else {
+            self.scroll_anim_last = Some(now);
+        }
+    }
+
     /// 计算某个条目的 hover 过渡进度（0..1，按指定时长缓动）
     pub fn hover_value(&self, idx: usize, dur: f32) -> f32 {
         if let Some(a) = self.hover_anims.get(&idx) {
@@ -1373,6 +1436,9 @@ impl TidyApp {
             if active_ms(t, dur) {
                 return true;
             }
+        }
+        if self.scroll_anim_last.is_some() {
+            return true;
         }
         if self.page_flip.is_some() || self.page_in.is_some() || self.cat_anim.is_some() {
             return true;
@@ -1568,6 +1634,7 @@ impl TidyApp {
         self.theme_editor = None;
         self.selected.clear();
         self.scroll_y = 0.0;
+        self.sync_scroll_target();
         let Some(hwnd) = self.hwnd() else {
             return;
         };

@@ -230,6 +230,7 @@ impl TidyApp {
                     let new_scroll = (ratio * layout.max_scroll).clamp(0.0, layout.max_scroll);
                     if (new_scroll - self.scroll_y).abs() > 0.01 {
                         self.scroll_y = new_scroll;
+                        self.sync_scroll_target();
                     }
                     geom.thumb.h * 0.5
                 };
@@ -448,6 +449,7 @@ impl TidyApp {
                 let new_scroll = (ratio * layout.max_scroll).clamp(0.0, layout.max_scroll);
                 if (new_scroll - self.scroll_y).abs() > 0.01 {
                     self.scroll_y = new_scroll;
+                    self.sync_scroll_target();
                     cx.notify();
                 }
             }
@@ -792,11 +794,8 @@ impl TidyApp {
             return;
         }
         if layout.content.contains(x, y) {
-            let new = (self.scroll_y + down).clamp(0.0, layout.max_scroll);
-            if (new - self.scroll_y).abs() > 0.01 {
-                self.scroll_y = new;
-                cx.notify();
-            }
+            // 内容区滚轮：累积目标位置并在渲染帧里平滑滚动，避免图标整屏硬跳
+            self.wheel_scroll_content(down, layout.max_scroll, cx);
         }
     }
 
@@ -944,6 +943,7 @@ impl TidyApp {
                 self.search_input.update(cx, |i, cx| i.set_text_silent("", cx));
                 self.recompute_visible();
                 self.scroll_y = 0.0;
+                self.sync_scroll_target();
             }
             self.selection_anchor = Some(path.clone());
         }

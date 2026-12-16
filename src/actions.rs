@@ -422,6 +422,7 @@ impl TidyApp {
                     self.display_class = self.current_class.clone();
                     self.selected.clear();
                     self.scroll_y = 0.0;
+                    self.sync_scroll_target();
                     self.recompute_visible();
                     self.page_flip = Some(PageFlip {
                         phase: PageFlipPhase::Enter,
@@ -518,6 +519,7 @@ impl TidyApp {
             self.page_in = None;
             self.display_class = self.current_class.clone();
             self.scroll_y = 0.0;
+            self.sync_scroll_target();
             self.recompute_visible();
         } else if let Some(flip) = self.page_flip.clone() {
             match flip.phase {
@@ -561,6 +563,7 @@ impl TidyApp {
         self.display_class = "全部".into();
         self.selected.clear();
         self.scroll_y = 0.0;
+        self.sync_scroll_target();
         self.menu = None;
         self.page_flip = None;
         self.search_query.clear();
@@ -589,6 +592,7 @@ impl TidyApp {
         self.display_class = "全部".into();
         self.selected.clear();
         self.scroll_y = 0.0;
+        self.sync_scroll_target();
         self.menu = None;
         self.page_flip = None;
         self.reload_items();
@@ -1773,6 +1777,7 @@ impl TidyApp {
             let new_scroll = (self.scroll_y + delta).clamp(0.0, layout.max_scroll);
             if (new_scroll - self.scroll_y).abs() > 0.1 {
                 self.scroll_y = new_scroll;
+                self.sync_scroll_target();
                 *dirty = true;
                 cx.notify();
             }
@@ -1782,6 +1787,7 @@ impl TidyApp {
     pub fn update_scroll_clamp(&mut self) {
         let layout = self.compute_layout(self.view_w, self.view_h);
         self.scroll_y = self.scroll_y.clamp(0.0, layout.max_scroll);
+        self.scroll_target = self.scroll_target.clamp(0.0, layout.max_scroll);
     }
 
     // ===== 设置项 =====
@@ -1892,6 +1898,7 @@ impl TidyApp {
                 self.page_flip = None;
                 self.selected.clear();
                 self.scroll_y = 0.0;
+                self.sync_scroll_target();
                 self.load_categories();
                 self.reload_items();
             }
@@ -1911,6 +1918,7 @@ impl TidyApp {
                     self.page_flip = None;
                     self.selected.clear();
                     self.scroll_y = 0.0;
+                    self.sync_scroll_target();
                     self.load_categories();
                     self.reload_items();
                 }

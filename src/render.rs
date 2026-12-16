@@ -1905,10 +1905,15 @@ impl Render for TidyApp {
         self.view_w = size.width.as_f32();
         self.view_h = size.height.as_f32();
         self.sync_exit_snapshots();
+        self.advance_scroll_animation();
         let mut layout = self.compute_layout(self.view_w, self.view_h);
         if self.scroll_y > layout.max_scroll {
             self.scroll_y = layout.max_scroll;
+            self.sync_scroll_target();
             layout = self.compute_layout(self.view_w, self.view_h);
+        }
+        if self.scroll_target > layout.max_scroll {
+            self.scroll_target = layout.max_scroll;
         }
 
         // 焦点与输入框预填
