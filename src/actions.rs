@@ -281,6 +281,9 @@ impl TidyApp {
         if self.current_class != "全部" && !self.categories.iter().any(|(n, _)| n == &self.current_class) {
             self.current_class = "全部".to_string();
         }
+        if self.display_class != "全部" && !self.categories.iter().any(|(n, _)| n == &self.display_class) {
+            self.display_class = "全部".to_string();
+        }
     }
 
     pub fn reload_items(&mut self) {
@@ -303,10 +306,10 @@ impl TidyApp {
     }
 
     pub fn recompute_visible(&mut self) {
-        let class_set: Option<HashSet<String>> = if self.current_class == "全部" {
+        let class_set: Option<HashSet<String>> = if self.display_class == "全部" {
             None
         } else {
-            Some(self.class_member_paths(&self.current_class))
+            Some(self.class_member_paths(&self.display_class))
         };
         let q = self.search_query.trim().to_lowercase();
         let mut out = Vec::new();
@@ -365,53 +368,100 @@ impl TidyApp {
     }
 
     pub fn set_class(&mut self, name: String, cx: &mut Context<Self>) {
-        self.set_class_dir(name, None, false, cx);
+        self.set_class_dir(name, cx);
     }
 
-    /// 切换分类：内容立即生效（跟手）。
-    /// - 点击切换：230ms 进场淡入 + 较大位移；若上一段未播完则从当前状态接续。
-    /// - 滚轮切换（`wheel=true`）：每次滚动立即切换，仅叠 120ms 轻量淡入 + 小位移，
-    ///   每次滚动都有可见的柔和缓冲，快速连滚/上下交替也不会闪烁抽搐。
-    pub fn set_class_dir(
-        &mut self,
-        name: String,
-        dir_hint: Option<f32>,
-        wheel: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn class_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = vec!["全部".into()];
+        names.extend(self.categories.iter().map(|(n, _)| n.clone()));
+        names
+    }
+
+    fn class_order_dir(&self, from: &str, to: &str, fallback: f32) -> f32 {
+        let names = self.class_names();
+        let a = names.iter().position(|n| n == from).unwrap_or(0);
+        let b = names.iter().position(|n| n == to).unwrap_or(0);
+        if b > a {
+            1.0
+        } else if b < a {
+            -1.0
+        } else {
+            fallback
+        }
+    }
+
+    /// 推进分类翻页：退场结束 → 应用过滤并开始进场；进场结束 → 清空状态。
+    /// 返回 true 表示状态有推进（需要重绘）。
+    pub fn advance_page_flip(&mut self) -> bool {
+        let Some(flip) = self.page_flip.clone() else {
+            return false;
+        };
+        let elapsed = flip.start.elapsed().as_secs_f32() * 1000.0;
+        let dur = crate::motion::dur(flip.dur_ms);
+        if elapsed < dur {
+            return false;
+        }
+        match flip.phase {
+            PageFlipPhase::Exit => {
+                if self.display_class == self.current_class {
+                    // 退场途中目标又切回原分类：从当前视觉状态直接淡入复位
+                    let (a, dx) = flip.evaluate();
+                    self.page_flip = Some(PageFlip {
+                        phase: PageFlipPhase::Enter,
+                        start: Instant::now(),
+                        dir: flip.dir,
+                        from_alpha: a,
+                        from_dx: dx,
+                        to_alpha: 1.0,
+                        to_dx: 0.0,
+                        dur_ms: crate::motion::DUR_PAGE_IN,
+                    });
+                } else {
+                    let dir = self.class_order_dir(&self.display_class, &self.current_class, flip.dir);
+                    // 真正的过滤在这里同步生效：退场已到 0 透明度，不会闪一帧旧内容
+                    self.display_class = self.current_class.clone();
+                    self.selected.clear();
+                    self.scroll_y = 0.0;
+                    self.recompute_visible();
+                    self.page_flip = Some(PageFlip {
+                        phase: PageFlipPhase::Enter,
+                        start: Instant::now(),
+                        dir,
+                        from_alpha: 0.0,
+                        from_dx: dir * 52.0,
+                        to_alpha: 1.0,
+                        to_dx: 0.0,
+                        dur_ms: crate::motion::DUR_PAGE_IN,
+                    });
+                }
+                true
+            }
+            PageFlipPhase::Enter => {
+                self.page_flip = None;
+                true
+            }
+        }
+    }
+
+    /// 切换分类（点击与滚轮共用）：原版“手机桌面翻页”两段式动效。
+    /// 侧栏高亮与 current_class 立即步进（滚轮每个刻度都计数，不丢操作）；
+    /// 主内容先让旧内容退场 132ms，再在退场结束点应用过滤，最后新内容进场 230ms。
+    /// 退场期间收到新的切换请求时保持当前退场计时不重置，只更新最终目标；
+    /// 进场期间被打断则从当前透明度/位移平滑切入退场，避免闪烁。
+    pub fn set_class_dir(&mut self, name: String, cx: &mut Context<Self>) {
         self.menu = None;
         if self.current_class == name {
             return;
         }
-        let mut names: Vec<String> = vec!["全部".into()];
-        names.extend(self.categories.iter().map(|(n, _)| n.clone()));
+        let names = self.class_names();
         let cur_i = names.iter().position(|n| n == &self.current_class).unwrap_or(0);
         let tgt_i = names.iter().position(|n| n == &name).unwrap_or(0);
-        let dir = dir_hint.unwrap_or(if tgt_i >= cur_i { 1.0 } else { -1.0 });
-        let (from_alpha, from_dx, dur_ms) = if wheel {
-            // 每次滚动都从固定的轻量透明度起点缓冲，保证快速连滚时每一格也有柔和过渡；
-            // 水平位移则接续上一段未播完的残余位移（不按新方向反向重置），
-            // 避免快速上下交替时内容左右来回抖动。
-            let from_dx = if let Some(a) = &self.page_in {
-                let e = crate::motion::ease_enter(crate::motion::progress_ms(a.start, a.dur_ms));
-                a.from_dx * (1.0 - e)
-            } else {
-                dir * crate::motion::WHEEL_SWITCH_FROM_DX
-            };
-            (
-                crate::motion::WHEEL_SWITCH_FROM_ALPHA,
-                from_dx,
-                crate::motion::DUR_WHEEL_SWITCH,
-            )
-        } else if let Some(a) = &self.page_in {
-            let e = crate::motion::ease_enter(crate::motion::progress_ms(a.start, a.dur_ms));
-            (
-                a.from_alpha + (1.0 - a.from_alpha) * e,
-                a.from_dx * (1.0 - e),
-                crate::motion::DUR_PAGE_IN,
-            )
+        let dir = if tgt_i > cur_i {
+            1.0
+        } else if tgt_i < cur_i {
+            -1.0
         } else {
-            (0.0, dir * 52.0, crate::motion::DUR_PAGE_IN)
+            1.0
         };
         // 分类栏选中高亮框：在相邻分类间滑动；首尾循环切换时改为淡入，避免跨过整列
         let layout = self.compute_layout(self.view_w, self.view_h);
@@ -440,50 +490,92 @@ impl TidyApp {
         } else {
             (old_row_y.unwrap_or(0.0), 1.0)
         };
-        self.cat_anim = new_row_y.map(|ny| {
-            let (from_y, from_alpha) = if wrap {
-                (ny, 0.0)
-            } else if old_row_y.is_some() || self.cat_anim.is_some() {
-                (cur_y, cur_alpha)
-            } else {
-                (ny, 0.0)
-            };
-            CatHighlightAnim {
-                start: Instant::now(),
-                from_y,
-                to_y: ny,
-                from_alpha,
-                to_alpha: 1.0,
-            }
-        });
+        self.cat_anim = if crate::motion::reduced_motion() {
+            None
+        } else {
+            new_row_y.map(|ny| {
+                let (from_y, from_alpha) = if wrap {
+                    (ny, 0.0)
+                } else if old_row_y.is_some() || self.cat_anim.is_some() {
+                    (cur_y, cur_alpha)
+                } else {
+                    (ny, 0.0)
+                };
+                CatHighlightAnim {
+                    start: Instant::now(),
+                    from_y,
+                    to_y: ny,
+                    from_alpha,
+                    to_alpha: 1.0,
+                }
+            })
+        };
         self.current_class = name;
         self.selected.clear();
-        self.scroll_y = 0.0;
-        self.recompute_visible();
-        self.page_in = Some(PageAnim {
-            start: Instant::now(),
-            from_alpha,
-            from_dx,
-            dur_ms,
-        });
+        if crate::motion::reduced_motion() {
+            // 系统关闭动画：立即过滤生效
+            self.page_flip = None;
+            self.page_in = None;
+            self.display_class = self.current_class.clone();
+            self.scroll_y = 0.0;
+            self.recompute_visible();
+        } else if let Some(flip) = self.page_flip.clone() {
+            match flip.phase {
+                PageFlipPhase::Exit => {
+                    // 退场进行中：不重置退场计时，只在退场完成时应用最新目标
+                }
+                PageFlipPhase::Enter => {
+                    // 进场被打断：从当前视觉状态平滑转入退场
+                    let (cur_alpha, cur_dx) = flip.evaluate();
+                    self.page_flip = Some(PageFlip {
+                        phase: PageFlipPhase::Exit,
+                        start: Instant::now(),
+                        dir,
+                        from_alpha: cur_alpha,
+                        from_dx: cur_dx,
+                        to_alpha: 0.0,
+                        to_dx: -dir * 44.0,
+                        dur_ms: crate::motion::DUR_PAGE_OUT,
+                    });
+                }
+            }
+        } else {
+            self.page_in = None;
+            self.page_flip = Some(PageFlip {
+                phase: PageFlipPhase::Exit,
+                start: Instant::now(),
+                dir,
+                from_alpha: 1.0,
+                from_dx: 0.0,
+                to_alpha: 0.0,
+                to_dx: -dir * 44.0,
+                dur_ms: crate::motion::DUR_PAGE_OUT,
+            });
+        }
         cx.notify();
     }
 
     pub fn navigate_into(&mut self, path: String, cx: &mut Context<Self>) {
         self.dir_stack.push(path);
         self.current_class = "全部".into();
+        self.display_class = "全部".into();
         self.selected.clear();
         self.scroll_y = 0.0;
         self.menu = None;
+        self.page_flip = None;
         self.search_query.clear();
         self.search_input.update(cx, |i, cx| i.set_text_silent("", cx));
         self.reload_items();
-        self.page_in = Some(PageAnim {
-            start: Instant::now(),
-            from_alpha: 0.0,
-            from_dx: 52.0,
-            dur_ms: crate::motion::DUR_PAGE_IN,
-        });
+        self.page_in = if crate::motion::reduced_motion() {
+            None
+        } else {
+            Some(PageAnim {
+                start: Instant::now(),
+                from_alpha: 0.0,
+                from_dx: 52.0,
+                dur_ms: crate::motion::DUR_PAGE_IN,
+            })
+        };
         cx.notify();
     }
 
@@ -494,16 +586,22 @@ impl TidyApp {
         let depth = depth.max(0);
         self.dir_stack.truncate(depth);
         self.current_class = "全部".into();
+        self.display_class = "全部".into();
         self.selected.clear();
         self.scroll_y = 0.0;
         self.menu = None;
+        self.page_flip = None;
         self.reload_items();
-        self.page_in = Some(PageAnim {
-            start: Instant::now(),
-            from_alpha: 0.0,
-            from_dx: -52.0,
-            dur_ms: crate::motion::DUR_PAGE_IN,
-        });
+        self.page_in = if crate::motion::reduced_motion() {
+            None
+        } else {
+            Some(PageAnim {
+                start: Instant::now(),
+                from_alpha: 0.0,
+                from_dx: -52.0,
+                dur_ms: crate::motion::DUR_PAGE_IN,
+            })
+        };
         cx.notify();
     }
 
@@ -624,7 +722,11 @@ impl TidyApp {
     pub fn set_dialog(&mut self, kind: DialogKind) {
         self.dialog = Some(DialogState { kind });
         self.dialog_error = None;
-        self.dialog_open_at = Some(Instant::now());
+        self.dialog_open_at = if crate::motion::reduced_motion() {
+            None
+        } else {
+            Some(Instant::now())
+        };
     }
 
     pub fn open_group_view(&mut self, gid: String, name: String, cx: &mut Context<Self>) {
@@ -639,6 +741,7 @@ impl TidyApp {
         self.menu = None;
         self.submenu_parent = None;
         self.settings_open = false;
+        self.settings_closing_at = None;
         self.selected.clear();
         cx.notify();
     }
@@ -685,7 +788,12 @@ impl TidyApp {
         cx: &mut Context<Self>,
     ) {
         self.submenu_parent = None;
-        self.menu_open_at = Some(Instant::now());
+        self.menu_open_at = if crate::motion::reduced_motion() {
+            None
+        } else {
+            Some(Instant::now())
+        };
+        self.menu_closing = None;
         self.menu = Some(MenuState {
             pos,
             items,
@@ -1131,12 +1239,60 @@ impl TidyApp {
 
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = true;
-        self.settings_open_at = Some(Instant::now());
+        self.settings_closing_at = None;
+        self.settings_open_at = if crate::motion::reduced_motion() {
+            None
+        } else {
+            Some(Instant::now())
+        };
         self.settings_scroll = 0.0;
         self.menu = None;
         self.dialog = None;
         self.select_popup = None;
         cx.notify();
+    }
+
+    /// 开始关闭设置面板：保留 settings_open 以便渲染 180ms 退场淡出，结束后由 tick 清理
+    pub fn begin_close_settings(&mut self, cx: &mut Context<Self>) {
+        if !self.settings_open || self.settings_closing_at.is_some() {
+            return;
+        }
+        if crate::motion::reduced_motion() {
+            self.finish_close_settings();
+        } else {
+            self.settings_closing_at = Some(Instant::now());
+            self.select_popup = None;
+        }
+        cx.notify();
+    }
+
+    pub fn finish_close_settings(&mut self) {
+        self.settings_open = false;
+        self.settings_closing_at = None;
+        self.toggle_anims.clear();
+        self.settings_scroll = 0.0;
+        self.select_popup = None;
+        self.needs_focus_root = true;
+    }
+
+    /// 在每次渲染前捕获关闭的菜单/对话框快照，用于淡出退场（所有关闭路径统一生效）
+    pub fn sync_exit_snapshots(&mut self) {
+        if let Some(menu) = &self.menu {
+            self.menu_last_seen = Some((menu.clone(), self.submenu_parent));
+            self.menu_closing = None;
+        } else if let Some((menu, sub)) = self.menu_last_seen.take() {
+            if self.visible_window && !crate::motion::reduced_motion() {
+                self.menu_closing = Some((menu, sub, Instant::now()));
+            }
+        }
+        if let Some(dlg) = &self.dialog {
+            self.dialog_last_seen = Some(dlg.clone());
+            self.dialog_closing = None;
+        } else if let Some(dlg) = self.dialog_last_seen.take() {
+            if self.visible_window && !crate::motion::reduced_motion() {
+                self.dialog_closing = Some((dlg, Instant::now()));
+            }
+        }
     }
 
     pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1309,6 +1465,9 @@ impl TidyApp {
                 if self.current_class == original {
                     self.current_class = new_name.clone();
                 }
+                if self.display_class == original {
+                    self.display_class = new_name.clone();
+                }
                 self.refresh_cfg_only();
                 self.load_categories();
                 self.dialog = None;
@@ -1349,6 +1508,10 @@ impl TidyApp {
         if self.current_class == name {
             self.current_class = "全部".into();
         }
+        if self.display_class == name {
+            self.display_class = "全部".into();
+        }
+        self.page_flip = None;
         self.refresh_cfg_only();
         self.load_categories();
     }
@@ -1496,12 +1659,25 @@ impl TidyApp {
     }
 
     /// 提交拖拽结果：按 preview 顺序重排 items 并保存 dir_order。
+    /// 原版 FLIP 的视口裁剪：只对与内容视口相交（上下各扩 60px）的条目做补间
+    pub fn flip_in_band(&self, layout: &Layout, y: f32, h: f32) -> bool {
+        let z = (self.cfg.scale as f32 / 100.0).clamp(0.5, 1.3);
+        let pad = 60.0 * z;
+        y + h >= layout.content.y - pad && y <= layout.content.bottom() + pad
+    }
+
     pub fn commit_drop(&mut self, cx: &mut Context<Self>) {
         let order = self.display_order();
         let n = self.visible.len();
         if order.len() != n || order.iter().enumerate().all(|(i, &v)| i == v) {
             return;
         }
+        let dragged_paths: HashSet<String> = self
+            .press
+            .as_ref()
+            .filter(|p| p.dragging)
+            .map(|p| p.dragged_paths.iter().cloned().collect())
+            .unwrap_or_default();
         let old_items = self.items.clone();
         let old_rects: Vec<(String, (f32, f32))> = {
             let layout = self.compute_layout(self.view_w, self.view_h);
@@ -1527,19 +1703,35 @@ impl TidyApp {
         self.visible = slots;
         let all_paths: Vec<String> = self.items.iter().map(|i| i.file_path.clone()).collect();
         files::save_order(&self.current_order_key(), all_paths);
-        // FLIP 动画：按路径记录旧矩形 -> 新位置偏移
+        // FLIP 动画：按路径记录旧矩形 -> 新位置偏移；只对视口内的条目建补间
         let new_layout = self.compute_layout(self.view_w, self.view_h);
+        let reduced = crate::motion::reduced_motion();
         for (pos, &vis_idx) in order.iter().enumerate() {
             if let Some(item) = self.items.get(self.visible[pos]).cloned() {
                 let _ = vis_idx;
-                if let Some(old) = old_rects.iter().find(|(p, _)| p == &item.file_path) {
-                    if let Some(new_r) = new_layout.item_slot(pos) {
+                let Some(new_r) = new_layout.item_slot(pos) else { continue };
+                if !self.flip_in_band(&new_layout, new_r.y, new_r.h) {
+                    continue;
+                }
+                let is_dragged = dragged_paths.contains(&item.file_path);
+                if is_dragged {
+                    // 原版落位那一闪：视口内被拖放条目透明度 .3→1（缩放受 GPUI 限制未做）
+                    if !reduced {
+                        self.drop_flash.insert(item.file_path.clone(), Instant::now());
+                    }
+                } else if !reduced {
+                    if let Some(old) = old_rects.iter().find(|(p, _)| p == &item.file_path) {
                         let dx = old.1 .0 - new_r.x;
                         let dy = old.1 .1 - new_r.y;
                         if dx.abs() > 0.5 || dy.abs() > 0.5 {
                             self.anims.insert(
                                 item.file_path.clone(),
-                                FlipAnim { dx, dy, start: Instant::now(), dur_ms: crate::motion::DUR_REORDER as u64 },
+                                FlipAnim {
+                                    dx,
+                                    dy,
+                                    start: Instant::now(),
+                                    dur_ms: crate::motion::DUR_REORDER as u64,
+                                },
                             );
                         }
                     }
@@ -1598,11 +1790,7 @@ impl TidyApp {
         match action {
             SettingsAction::Close => {
                 self.finish_hotkey_capture(true, cx);
-                self.settings_open = false;
-                self.toggle_anims.clear();
-                self.settings_scroll = 0.0;
-                self.select_popup = None;
-                self.needs_focus_root = true;
+                self.begin_close_settings(cx);
             }
             SettingsAction::SetTheme(t) => {
                 config::update("theme", json!(t));
@@ -1700,6 +1888,8 @@ impl TidyApp {
                 self.refresh_cfg_only();
                 self.dir_stack.clear();
                 self.current_class = "全部".into();
+                self.display_class = "全部".into();
+                self.page_flip = None;
                 self.selected.clear();
                 self.scroll_y = 0.0;
                 self.load_categories();
@@ -1717,6 +1907,8 @@ impl TidyApp {
                     self.refresh_cfg_only();
                     self.dir_stack.clear();
                     self.current_class = "全部".into();
+                    self.display_class = "全部".into();
+                    self.page_flip = None;
                     self.selected.clear();
                     self.scroll_y = 0.0;
                     self.load_categories();
@@ -1920,6 +2112,8 @@ impl TidyApp {
         self.fit_drag = None;
         self.fit_hover_edges = 0;
         self.settings_open = true;
+        self.settings_closing_at = None;
+        self.settings_open_at = None;
         self.settings_scroll = 0.0;
         self.select_popup = None;
         self.hover = None;

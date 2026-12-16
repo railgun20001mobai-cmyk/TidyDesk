@@ -378,6 +378,27 @@ pub fn screen_size() -> (i32, i32) {
     unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
 }
 
+/// 系统是否启用窗口/界面动画（“在 Windows 中显示动画”）；关闭时表示用户要求减少动效
+pub fn animations_enabled() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+    let mut value: i32 = 1;
+    unsafe {
+        if SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some(&mut value as *mut i32 as *mut std::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS::default(),
+        )
+        .is_err()
+        {
+            return true;
+        }
+    }
+    value != 0
+}
+
 /// 系统设置中每个滚轮刻度对应的滚动行数（GPUI 的滚轮事件增量已按该值换算为行）。
 /// 默认 3；整屏滚动或读取失败时回退 3。
 pub fn wheel_scroll_lines() -> f32 {

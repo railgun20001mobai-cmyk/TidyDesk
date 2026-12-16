@@ -100,6 +100,10 @@ impl TidyApp {
         }
         // 设置面板
         if self.settings_open {
+            // 设置面板退场动画期间不再响应内部交互
+            if self.settings_closing_at.is_some() {
+                return;
+            }
             // 正在录制组合热键：点热键框保持录制，点别处先结束录制（对齐原版 blur 行为）
             if self.hk_capturing {
                 let on_box = self
@@ -123,13 +127,11 @@ impl TidyApp {
             if self.handle_settings_click(x, y, &layout, cx) {
                 return;
             }
-            // 点设置面板外：关闭设置
+            // 点设置面板外：关闭设置（带 180ms 退场淡出）
             if !layout.settings_panel.contains(x, y) {
                 self.finish_hotkey_capture(true, cx);
-                self.settings_open = false;
-                self.needs_focus_root = true;
+                self.begin_close_settings(cx);
                 window.focus(&self.focus_handle, cx);
-                cx.notify();
                 return;
             }
         }
@@ -162,10 +164,14 @@ impl TidyApp {
                 0.0
             };
             self.view = next;
-            self.view_anim = Some(ViewAnim {
-                start: Instant::now(),
-                from_alpha,
-            });
+            self.view_anim = if crate::motion::reduced_motion() {
+                None
+            } else {
+                Some(ViewAnim {
+                    start: Instant::now(),
+                    from_alpha,
+                })
+            };
             cx.notify();
             return;
         }
@@ -506,11 +512,20 @@ impl TidyApp {
                                 let new_layout = self.compute_layout(self.view_w, self.view_h);
                                 let new_positions = self.capture_item_positions(&new_layout);
                                 let dragged: HashSet<String> = press.dragged_paths.iter().cloned().collect();
+                                let reduced = crate::motion::reduced_motion();
+                                let item_h = if self.view == ViewMode::List {
+                                    new_layout.list_row_h
+                                } else {
+                                    new_layout.card_h
+                                };
                                 for (path, old) in old_positions {
-                                    if dragged.contains(&path) {
+                                    if dragged.contains(&path) || reduced {
                                         continue;
                                     }
                                     if let Some(newp) = new_positions.get(&path) {
+                                        if !self.flip_in_band(&new_layout, newp.1, item_h) {
+                                            continue;
+                                        }
                                         let ddx = old.0 - newp.0;
                                         let ddy = old.1 - newp.1;
                                         if ddx.abs() > 0.5 || ddy.abs() > 0.5 {
@@ -764,18 +779,14 @@ impl TidyApp {
             if self.sidebar_wheel_accum.abs() + 1e-3 < notch {
                 return;
             }
-            let dir = if self.sidebar_wheel_accum > 0.0 {
-                1.0_f32
-            } else {
-                -1.0_f32
-            };
+            let step = if self.sidebar_wheel_accum > 0.0 { 1 } else { -1 };
             self.sidebar_wheel_accum = 0.0;
             let cur = names.iter().position(|n| n == &self.current_class).unwrap_or(0) as i32;
             // 循环切换：最底部继续往下回到最上面（全部），最上面继续往上跳到最底部
             let n = names.len() as i32;
-            let next = (cur + dir as i32).rem_euclid(n) as usize;
+            let next = (cur + step).rem_euclid(n) as usize;
             if next != cur as usize {
-                self.set_class_dir(names[next].clone(), Some(dir), true, cx);
+                self.set_class_dir(names[next].clone(), cx);
             }
             return;
         }
@@ -1040,14 +1051,16 @@ impl TidyApp {
         }
         if self.settings_open {
             if layout.settings_panel.contains(x, y) {
-                if let Some((id, _)) = self.settings_theme_card_hit(x, y, layout) {
-                    if id == "custom" {
-                        self.open_theme_editor(cx);
+                if self.settings_closing_at.is_none() {
+                    if let Some((id, _)) = self.settings_theme_card_hit(x, y, layout) {
+                        if id == "custom" {
+                            self.open_theme_editor(cx);
+                        }
                     }
                 }
                 return;
             }
-            self.settings_open = false;
+            self.begin_close_settings(cx);
         }
         if self.menu.is_some() {
             self.menu = None;

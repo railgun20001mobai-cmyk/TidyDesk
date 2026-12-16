@@ -685,7 +685,8 @@ impl TidyApp {
         );
         let (clip_top, clip_h) = settings_metrics(panel, z);
         let mut inner: Vec<AnyElement> = Vec::new();
-        for w in &layout.settings_widgets {
+        for (widget_i, w) in layout.settings_widgets.iter().enumerate() {
+            let before = inner.len();
             let rect = Rect::new(
                 w.rect.x - panel.x,
                 w.rect.y - scroll - clip_top,
@@ -1226,6 +1227,45 @@ impl TidyApp {
                 }
                 SettingsWidgetKind::Section(_) | SettingsWidgetKind::Text(_) => {}
             }
+            // 设置项依次落入（原版 .theme-settings-panel.panel-in > * 的 mdItemIn 阶梯延迟；
+            // 只在打开动画期间使用透明度 + 位移近似，动画结束后不再额外包层）
+            if inner.len() > before {
+                let anim = if crate::motion::reduced_motion()
+                    || self.settings_closing_at.is_some()
+                    || self.fit_mode
+                {
+                    None
+                } else if let Some(t) = self.settings_open_at {
+                    let delay = (widget_i as f32 * crate::motion::SETTING_STAGGER_STEP)
+                        .min(crate::motion::SETTING_STAGGER_MAX);
+                    let el = t.elapsed().as_secs_f32() * 1000.0;
+                    let p = crate::motion::clamp01(
+                        (el - delay) / crate::motion::dur(crate::motion::DUR_SETTING_ITEM),
+                    );
+                    let e = crate::motion::ease_enter(p);
+                    if e < 0.999 {
+                        Some(e)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some(e) = anim {
+                    let added: Vec<AnyElement> = inner.drain(before..).collect();
+                    let mut wrap = div()
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(10.0 * z * (1.0 - e)))
+                        .w(px(panel.w))
+                        .h(px(clip_h))
+                        .opacity(0.35 + 0.65 * e);
+                    for el in added {
+                        wrap = wrap.child(el);
+                    }
+                    inner.push(wrap.into_any_element());
+                }
+            }
         }
         out.push(
             div()
@@ -1297,6 +1337,7 @@ impl TidyApp {
             list,
             items,
             hover: None,
+            open_at: Instant::now(),
         });
         cx.notify();
     }
@@ -1339,11 +1380,21 @@ impl TidyApp {
                     .into_any_element(),
             );
         }
+        // 浮层入场：轻量淡入 + 4px 上移（原版弹簧缩放的 GPUI 近似）
+        let (p_alpha, p_dy) = if crate::motion::reduced_motion() {
+            (1.0, 0.0)
+        } else {
+            let e = crate::motion::ease_spring(crate::motion::progress_ms(
+                popup.open_at,
+                crate::motion::DUR_MENU,
+            ));
+            (e.clamp(0.0, 1.0), 4.0 * z * (1.0 - e))
+        };
         Some(
             div()
                 .absolute()
                 .left(px(popup.list.x))
-                .top(px(popup.list.y))
+                .top(px(popup.list.y + p_dy))
                 .w(px(popup.list.w))
                 .h(px(popup.list.h))
                 .rounded(px(6.0 * z))
@@ -1351,6 +1402,7 @@ impl TidyApp {
                 .border_1()
                 .border_color(if pal.dark { pal.dialog_border } else { hs(0xcccccc) })
                 .shadow_lg()
+                .opacity(p_alpha)
                 .children(items)
                 .into_any_element(),
         )
@@ -1518,8 +1570,10 @@ impl TidyApp {
                     }
                     if rect.contains(x, y) {
                         let cur = if *on { 1.0 } else { 0.0 };
-                        self.toggle_anims
-                            .insert(label.clone(), (Instant::now(), cur, 1.0 - cur));
+                        if !crate::motion::reduced_motion() {
+                            self.toggle_anims
+                                .insert(label.clone(), (Instant::now(), cur, 1.0 - cur));
+                        }
                         let act = action.clone();
                         self.apply_settings_action(act, cx);
                         return true;

@@ -257,6 +257,7 @@ impl TidyApp {
             hover: None,
         });
         self.settings_open = false;
+        self.settings_closing_at = None;
         self.select_popup = None;
         self.hover = None;
         cx.notify();
@@ -266,7 +267,12 @@ impl TidyApp {
         self.theme_editor = None;
         self.palette = Palette::for_config(&self.cfg);
         self.settings_open = true;
-        self.settings_open_at = Some(Instant::now());
+        self.settings_closing_at = None;
+        self.settings_open_at = if crate::motion::reduced_motion() {
+            None
+        } else {
+            Some(Instant::now())
+        };
         self.select_popup = None;
         self.hover = None;
         cx.notify();
@@ -279,7 +285,12 @@ impl TidyApp {
         crate::config::update("userTheme", state.config.to_json());
         self.refresh_cfg_only();
         self.settings_open = true;
-        self.settings_open_at = Some(Instant::now());
+        self.settings_closing_at = None;
+        self.settings_open_at = if crate::motion::reduced_motion() {
+            None
+        } else {
+            Some(Instant::now())
+        };
         self.select_popup = None;
         self.hover = None;
         cx.notify();

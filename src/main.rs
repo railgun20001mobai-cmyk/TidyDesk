@@ -51,6 +51,7 @@ fn main() {
         ),
     );
     config::init();
+    motion::refresh_reduced_motion();
 
     let cfg = config::get();
     // 配置已开启开机自启时，启动时同步/修复 Run 项：

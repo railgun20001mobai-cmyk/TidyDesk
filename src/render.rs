@@ -22,6 +22,20 @@ fn hsla(hex: u32, alpha: f32) -> Hsla {
     c
 }
 
+/// 两个颜色按进度线性混合（hover 过渡用）
+fn mix_color(a: Hsla, b: Hsla, t: f32) -> Hsla {
+    let t = t.clamp(0.0, 1.0);
+    let a: Rgba = a.into();
+    let b: Rgba = b.into();
+    Rgba {
+        r: a.r + (b.r - a.r) * t,
+        g: a.g + (b.g - a.g) * t,
+        b: a.b + (b.b - a.b) * t,
+        a: a.a + (b.a - a.a) * t,
+    }
+    .into()
+}
+
 /// 内嵌 FontAwesome 6 Solid 的 family 名（main.rs 启动时注册）
 pub const FA_FAMILY: &str = "Font Awesome 6 Free Solid";
 pub const FA_FOLDER_OPEN: u32 = 0xf07c;
@@ -416,8 +430,8 @@ impl TidyApp {
                 )
                 .into_any_element(),
         );
-        // 返回（无底色，仅 hover 高亮）
-        let back_hover = self.hover == Some(HoverState::Header("back"));
+        // 返回（无底色，仅 hover 高亮；颜色过渡走 hover token）
+        let back_hov = self.ui_hover_value("hdr:back", crate::motion::DUR_HOVER_MOVE);
         out.push(
             div()
                 .absolute()
@@ -426,7 +440,7 @@ impl TidyApp {
                 .w(px(layout.back.w))
                 .h(px(layout.back.h))
                 .rounded(px(8.0 * z))
-                .bg(if back_hover { pal.accent_soft } else { TRANSPARENT })
+                .bg(mix_color(TRANSPARENT, pal.accent_soft, back_hov))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -434,7 +448,7 @@ impl TidyApp {
                 .child(fa_icon(
                     FA_ARROW_UP,
                     16.0 * z,
-                    if back_hover { pal.accent } else { pal.text_sub },
+                    mix_color(pal.text_sub, pal.accent, back_hov),
                 ))
                 .into_any_element(),
         );
@@ -500,7 +514,7 @@ impl TidyApp {
         // 搜索框
         out.push(self.render_text_input_at(layout.search, pal, self.search_input.clone(), z));
         // 视图切换（图标表示“点下去会切到哪一面”：窗格页显示列表图标，列表页显示窗格图标）
-        let view_hover = self.hover == Some(HoverState::Header("view"));
+        let view_hov = self.ui_hover_value("hdr:view", crate::motion::DUR_HOVER_MOVE);
         let view_icon = if self.view == ViewMode::Grid { FA_LIST } else { FA_TH_LARGE };
         out.push(
             div()
@@ -510,7 +524,7 @@ impl TidyApp {
                 .w(px(layout.view_btn.w))
                 .h(px(layout.view_btn.h))
                 .rounded(px(8.0 * z))
-                .bg(if view_hover { pal.accent_soft } else { TRANSPARENT })
+                .bg(mix_color(TRANSPARENT, pal.accent_soft, view_hov))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -518,12 +532,12 @@ impl TidyApp {
                 .child(fa_icon(
                     view_icon,
                     16.0 * z,
-                    if view_hover { pal.accent } else { hs(0x7f8c8d) },
+                    mix_color(hs(0x7f8c8d), pal.accent, view_hov),
                 ))
                 .into_any_element(),
         );
         // 设置（图标按钮，无底色）
-        let set_hover = self.hover == Some(HoverState::Header("settings"));
+        let set_hov = self.ui_hover_value("hdr:settings", crate::motion::DUR_HOVER_MOVE);
         out.push(
             div()
                 .absolute()
@@ -532,7 +546,7 @@ impl TidyApp {
                 .w(px(layout.settings_btn.w))
                 .h(px(layout.settings_btn.h))
                 .rounded(px(8.0 * z))
-                .bg(if set_hover { pal.accent_soft } else { TRANSPARENT })
+                .bg(mix_color(TRANSPARENT, pal.accent_soft, set_hov))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -540,7 +554,7 @@ impl TidyApp {
                 .child(fa_icon(
                     FA_COG,
                     16.0 * z,
-                    if set_hover { pal.accent } else { hs(0x7f8c8d) },
+                    mix_color(hs(0x7f8c8d), pal.accent, set_hov),
                 ))
                 .into_any_element(),
         );
@@ -616,11 +630,15 @@ impl TidyApp {
         }
         for (name, r) in &layout.category_rows {
             let active = &self.current_class == name;
-            let hovered = matches!(&self.hover, Some(HoverState::Category(n)) if n == name);
+            let hov = self.ui_hover_value(
+                &format!("cat:{}", name),
+                crate::motion::DUR_HOVER_MOVE,
+            );
+            let lift = if active { 0.0 } else { 1.0 * z * hov };
             let mut btn = div()
                 .absolute()
                 .left(px(r.x))
-                .top(px(r.y))
+                .top(px(r.y - lift))
                 .w(px(r.w))
                 .h(px(r.h))
                 .flex()
@@ -629,10 +647,10 @@ impl TidyApp {
                 .px(px(12.0 * z))
                 .rounded(px(9.0 * z))
                 .cursor_pointer()
-                .bg(if !active && hovered {
-                    hover_bg
-                } else {
+                .bg(if active {
                     TRANSPARENT
+                } else {
+                    mix_color(TRANSPARENT, hover_bg, hov)
                 })
                 .text_size(px(15.0 * z))
                 .font_weight(if active {
@@ -642,33 +660,31 @@ impl TidyApp {
                 })
                 .text_color(if active {
                     pal.class_active
-                } else if hovered {
-                    pal.text
                 } else {
-                    class_color
+                    mix_color(class_color, pal.text, hov)
                 });
             btn = btn.child(div().whitespace_nowrap().truncate().child(name.clone()));
             out.push(btn.into_any_element());
         }
-        let add_hover = self.hover == Some(HoverState::Header("add_cat"));
+        let add_hov = self.ui_hover_value("hdr:add_cat", crate::motion::DUR_HOVER_MOVE);
         out.push(
             div()
                 .absolute()
                 .left(px(layout.add_cat.x))
-                .top(px(layout.add_cat.y))
+                .top(px(layout.add_cat.y - 1.0 * z * add_hov))
                 .w(px(layout.add_cat.w))
                 .h(px(layout.add_cat.h))
                 .rounded(px(9.0 * z))
-                .bg(if add_hover { pal.accent_soft } else { TRANSPARENT })
+                .bg(mix_color(TRANSPARENT, pal.accent_soft, add_hov))
                 .border_1()
                 .border_dashed()
-                .border_color(if add_hover { pal.accent } else { class_color })
+                .border_color(mix_color(class_color, pal.accent, add_hov))
                 .flex()
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
                 .text_size(px(15.0 * z))
-                .text_color(if add_hover { pal.accent } else { class_color })
+                .text_color(mix_color(class_color, pal.accent, add_hov))
                 .child("+ 新建分类")
                 .into_any_element(),
         );
@@ -691,7 +707,7 @@ impl TidyApp {
         if self.visible.is_empty() {
             let msg = if !self.search_query.trim().is_empty() {
                 "没有找到匹配的项目"
-            } else if self.current_class != "全部" {
+            } else if self.display_class != "全部" {
                 "这个分类还没有文件"
             } else {
                 "这个文件夹是空的"
@@ -719,7 +735,10 @@ impl TidyApp {
             .unwrap_or_default();
         let origin = (layout.content.x, layout.content.y);
         // 网格/列表切换：布局立即切换，仅做 180ms 短促淡入（连续点击时从当前透明度接续）+ 子项错峰落入
-        let (view_alpha, view_in_start) = if let Some(a) = &self.view_anim {
+        let reduced = crate::motion::reduced_motion();
+        let (view_alpha, view_in_start) = if reduced {
+            (1.0, None)
+        } else if let Some(a) = &self.view_anim {
             let e = crate::motion::ease_enter(crate::motion::progress_ms(
                 a.start,
                 crate::motion::DUR_VIEW_FADE,
@@ -742,12 +761,16 @@ impl TidyApp {
             }
             let mut ox = 0.0;
             let mut oy = 0.0;
-            if let Some(a) = self.anims.get(&item.file_path) {
-                let p = (a.start.elapsed().as_secs_f32() * 1000.0 / a.dur_ms as f32).clamp(0.0, 1.0);
-                // 原版 FLIP：720ms + 进场曲线 cubic-bezier(0.2, 0, 0, 1)
-                let e = crate::motion::ease_enter(p);
-                ox = a.dx * (1.0 - e);
-                oy = a.dy * (1.0 - e);
+            if !reduced {
+                if let Some(a) = self.anims.get(&item.file_path) {
+                    let e = crate::motion::ease_enter(crate::motion::progress_ms(
+                        a.start,
+                        a.dur_ms as f32,
+                    ));
+                    // 原版 FLIP：720ms + 进场曲线 cubic-bezier(0.2, 0, 0, 1)
+                    ox = a.dx * (1.0 - e);
+                    oy = a.dy * (1.0 - e);
+                }
             }
             let hovered = matches!(self.hover, Some(HoverState::Item(v)) if v == vis);
             let hover_card = self.hover_value(vis, crate::motion::DUR_HOVER_MOVE);
@@ -761,6 +784,16 @@ impl TidyApp {
                 let ie = crate::motion::ease_enter(ip);
                 item_alpha = 0.35 + 0.65 * ie;
                 oy += 10.0 * layout.z * (1.0 - ie);
+            }
+            if !reduced {
+                if let Some(t) = self.drop_flash.get(&item.file_path) {
+                    // 松手落位闪动：透明度 0.3 → 1（原版同时有 1.05 → 1 缩放，GPUI 无 transform 未做）
+                    let e = crate::motion::ease_enter(crate::motion::progress_ms(
+                        *t,
+                        crate::motion::DUR_REORDER,
+                    ));
+                    item_alpha *= 0.3 + 0.7 * e;
+                }
             }
             let selected = self.selected.contains(&item.file_path);
             if self.view == ViewMode::Grid {
@@ -786,8 +819,12 @@ impl TidyApp {
                 ));
             }
         }
-        // 分类/目录切换：内容即时切换，点击 230ms 进场；滚轮用 120ms 轻量缓冲
-        let (page_opacity, dx) = if let Some(a) = &self.page_in {
+        // 分类翻页：旧内容退场 132ms（ease_exit）→ 过滤生效 → 新内容进场 230ms（ease_enter）
+        // 目录进出仍使用 page_in 进场；两者都只改透明度与水平位移
+        let (page_opacity, dx) = if let Some(f) = &self.page_flip {
+            let (alpha, dx) = f.evaluate();
+            (alpha, dx * layout.z)
+        } else if let Some(a) = &self.page_in {
             let p = crate::motion::progress_ms(a.start, a.dur_ms);
             let e = crate::motion::ease_enter(p);
             (
@@ -967,6 +1004,56 @@ impl TidyApp {
             .into_any_element()
     }
 
+    fn render_menu_closing(&self, layout: &Layout, pal: &Palette) -> Option<AnyElement> {
+        let (menu, sub, t) = self.menu_closing.as_ref()?;
+        let z = (self.cfg.scale as f32 / 100.0).clamp(0.5, 1.3);
+        let e = crate::motion::ease_exit(crate::motion::progress_ms(
+            *t,
+            crate::motion::DUR_MENU,
+        ));
+        let alpha = (1.0 - e).max(0.0);
+        if alpha <= 0.001 {
+            return None;
+        }
+        let mut wrap = div()
+            .absolute()
+            .left(px(0.0))
+            .top(px(0.0))
+            .w(px(layout.w))
+            .h(px(layout.h))
+            .opacity(alpha);
+        wrap = wrap.child(self.render_menu_panel(
+            &menu.items,
+            menu.menu_rect,
+            pal,
+            z,
+            None,
+            false,
+        ));
+        if let Some(pi) = sub {
+            if let Some(sr) = submenu_rect(
+                menu.menu_rect,
+                &menu.items,
+                *pi,
+                self.view_w,
+                self.view_h,
+                z,
+            ) {
+                if let Some(parent) = menu.items.get(*pi) {
+                    wrap = wrap.child(self.render_menu_panel(
+                        &parent.submenu,
+                        sr,
+                        pal,
+                        z,
+                        None,
+                        true,
+                    ));
+                }
+            }
+        }
+        Some(wrap.into_any_element())
+    }
+
     fn render_menu(&self, layout: &Layout, pal: &Palette) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
         let z = (self.cfg.scale as f32 / 100.0).clamp(0.5, 1.3);
@@ -1068,8 +1155,7 @@ impl TidyApp {
             .into_any_element()
     }
 
-    fn render_dialog(&self, layout: &Layout, pal: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(dlg) = self.dialog.as_ref() else { return Vec::new() };
+    fn render_dialog(&self, dlg: &DialogState, layout: &Layout, pal: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let z = layout.z;
         let mut out: Vec<AnyElement> = Vec::new();
         let ui = dialog_ui(&dlg.kind, layout.w, layout.h, z);
@@ -1818,6 +1904,7 @@ impl Render for TidyApp {
         let size = window.bounds().size;
         self.view_w = size.width.as_f32();
         self.view_h = size.height.as_f32();
+        self.sync_exit_snapshots();
         let mut layout = self.compute_layout(self.view_w, self.view_h);
         if self.scroll_y > layout.max_scroll {
             self.scroll_y = layout.max_scroll;
@@ -1960,32 +2047,41 @@ impl Render for TidyApp {
         );
         if self.settings_open {
             let sm = self.render_settings_modal(&layout, &pal);
-            let (s_alpha, s_dx) = if let Some(t) = self.settings_open_at {
+            let (s_alpha, s_dx, s_dy) = if let Some(t) = self.settings_closing_at {
+                // 关闭：180ms 淡出 + 上移 14px（fade-out-up 近似）
+                let e = crate::motion::ease_exit(crate::motion::progress_ms(
+                    t,
+                    crate::motion::DUR_EXIT,
+                ));
+                (1.0 - e, 0.0, -14.0 * layout.z * e)
+            } else if let Some(t) = self.settings_open_at {
                 let e = crate::motion::ease_enter(crate::motion::progress_ms(
                     t,
                     crate::motion::DUR_PANEL_MODAL,
                 ));
-                (e, 18.0 * layout.z * (1.0 - e))
+                (e, 18.0 * layout.z * (1.0 - e), 0.0)
             } else {
-                (1.0, 0.0)
+                (1.0, 0.0, 0.0)
             };
-            if s_alpha < 0.999 || s_dx.abs() > 0.01 {
+            if s_alpha < 0.999 || s_dx.abs() > 0.01 || s_dy.abs() > 0.01 {
                 children.push(
                     div()
                         .absolute()
                         .left(px(s_dx))
-                        .top(px(0.0))
+                        .top(px(s_dy))
                         .w(px(layout.w))
                         .h(px(layout.h))
-                        .opacity(s_alpha)
+                        .opacity(s_alpha.max(0.0))
                         .children(sm)
                         .into_any_element(),
                 );
             } else {
                 children.extend(sm);
             }
-            if let Some(popup) = self.render_select_popup(&layout, &pal) {
-                children.push(popup);
+            if self.settings_closing_at.is_none() {
+                if let Some(popup) = self.render_select_popup(&layout, &pal) {
+                    children.push(popup);
+                }
             }
         }
         if self.theme_editor.is_some() {
@@ -1993,8 +2089,54 @@ impl Render for TidyApp {
                 children.push(editor);
             }
         }
-        if self.dialog.is_some() {
-            children.extend(self.render_dialog(&layout, &pal, cx));
+        // 退场中的对话框快照：淡出 + 上移（原版 fade-out-up；只做透明度与位移近似）
+        if let Some((dlg, t)) = &self.dialog_closing {
+            let e = crate::motion::ease_exit(crate::motion::progress_ms(
+                *t,
+                crate::motion::DUR_EXIT,
+            ));
+            let alpha = (1.0 - e).max(0.0);
+            if alpha > 0.001 {
+                let mut out = self.render_dialog(dlg, &layout, &pal, cx);
+                if !out.is_empty() {
+                    let overlay = out.remove(0);
+                    let _ = overlay;
+                    let is_group_view = matches!(dlg.kind, DialogKind::GroupView { .. });
+                    children.push(
+                        div()
+                            .absolute()
+                            .left(px(0.0))
+                            .top(px(0.0))
+                            .w(px(layout.w))
+                            .h(px(layout.h))
+                            .bg(if is_group_view {
+                                hsla(0x000000, 0.35 * alpha)
+                            } else {
+                                let mut c = pal.overlay;
+                                c.a *= alpha;
+                                c
+                            })
+                            .into_any_element(),
+                    );
+                    children.push(
+                        div()
+                            .absolute()
+                            .left(px(0.0))
+                            .top(px(-14.0 * layout.z * e))
+                            .w(px(layout.w))
+                            .h(px(layout.h))
+                            .opacity(alpha)
+                            .children(out)
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+        if let Some(dlg) = self.dialog.as_ref() {
+            children.extend(self.render_dialog(dlg, &layout, &pal, cx));
+        }
+        if let Some(menu) = self.render_menu_closing(&layout, &pal) {
+            children.push(menu);
         }
         if let Some(menu) = self.render_menu(&layout, &pal) {
             children.push(menu);
