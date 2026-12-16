@@ -454,6 +454,10 @@ pub struct TidyApp {
     pub pending_reload_at: Option<Instant>,
     /// 主内容区滚动条拖拽
     pub scroll_drag: Option<ScrollDrag>,
+    /// 侧栏分类滚轮累计（单位：系统滚轮行数），凑够一个刻度才切换，避免一次轻滚跳过多个分类
+    pub sidebar_wheel_accum: f32,
+    /// 侧栏分类上一次因滚轮切换的时刻（短冷却，合并同一格滚轮拆出的多个事件）
+    pub sidebar_wheel_step_at: Option<Instant>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -775,6 +779,8 @@ impl TidyApp {
             toggle_anims: HashMap::new(),
             pending_reload_at: None,
             scroll_drag: None,
+            sidebar_wheel_accum: 0.0,
+            sidebar_wheel_step_at: None,
         };
 
         app.reload_all();
@@ -1196,6 +1202,8 @@ impl TidyApp {
         self.view_anim = None;
         self.page_in = None;
         self.scroll_drag = None;
+        self.sidebar_wheel_accum = 0.0;
+        self.sidebar_wheel_step_at = None;
         self.hover_anims.clear();
         self.toggle_anims.clear();
         self.dialog_open_at = None;

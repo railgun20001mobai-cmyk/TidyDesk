@@ -642,6 +642,10 @@ impl TidyApp {
             ScrollDelta::Lines(p) => p.y * 48.0,
             ScrollDelta::Pixels(p) => p.y.as_f32(),
         };
+        let wheel_lines = match ev.delta {
+            ScrollDelta::Lines(p) => p.y,
+            ScrollDelta::Pixels(p) => p.y.as_f32() / 48.0,
+        };
         let x = ev.position.x.as_f32();
         let y = ev.position.y.as_f32();
         if self.fit_mode {
@@ -713,13 +717,41 @@ impl TidyApp {
         if layout.sidebar.contains(x, y) {
             let mut names: Vec<String> = vec!["全部".into()];
             names.extend(self.categories.iter().map(|(n, _)| n.clone()));
+            if names.is_empty() || wheel_lines == 0.0 {
+                return;
+            }
             let cur = names.iter().position(|n| n == &self.current_class).unwrap_or(0) as i32;
-            let step = if down > 0.0 { 1 } else if down < 0.0 { -1 } else { 0 };
+            let now = Instant::now();
+            // 同一格滚轮可能被驱动拆成多个连续事件：冷却期内忽略后续事件，避免一次轻滚跳好几格
+            if let Some(t) = self.sidebar_wheel_step_at {
+                if now.duration_since(t) < std::time::Duration::from_millis(60) {
+                    return;
+                }
+            }
+            // 按系统滚轮刻度累计增量：高精度滚轮把一次轻滚拆成多个小增量事件时只累计不切换，
+            // 凑满一个刻度（默认 3 行）才切一格，避免一次轻滚跳过三四个分类。
+            let notch = crate::win32::wheel_scroll_lines().max(1.0);
+            self.sidebar_wheel_accum += -wheel_lines;
+            let mut steps = 0i32;
+            while self.sidebar_wheel_accum >= notch - 1e-3 {
+                self.sidebar_wheel_accum -= notch;
+                steps += 1;
+            }
+            while self.sidebar_wheel_accum <= -(notch - 1e-3) {
+                self.sidebar_wheel_accum += notch;
+                steps -= 1;
+            }
+            if self.sidebar_wheel_accum.abs() < 1e-3 {
+                self.sidebar_wheel_accum = 0.0;
+            }
             // 循环切换：最底部继续往下回到最上面（全部），最上面继续往上跳到最底部
-            if step != 0 && !names.is_empty() {
-                let next = (cur + step).rem_euclid(names.len() as i32) as usize;
+            if steps != 0 {
+                self.sidebar_wheel_step_at = Some(now);
+                let n = names.len() as i32;
+                let next = (cur + steps).rem_euclid(n) as usize;
                 if next != cur as usize {
-                    self.set_class_dir(names[next].clone(), Some(step as f32), cx);
+                    let dir = if steps > 0 { 1.0 } else { -1.0 };
+                    self.set_class_dir(names[next].clone(), Some(dir), cx);
                 }
             }
             return;
