@@ -681,9 +681,18 @@ impl TidyApp {
             .map(|p| p.dragged_paths.iter().cloned().collect())
             .unwrap_or_default();
         let origin = (layout.content.x, layout.content.y);
-        // 网格/列表切换：旧视图 110ms 淡出；切换后新视图 220ms 淡入，子项 120ms 依次落入（最多延迟 96ms）
-        let view_in_start = self.view_anim.as_ref().filter(|v| v.swapped).map(|v| v.start);
-        let view_out_start = self.view_anim.as_ref().filter(|v| !v.swapped).map(|v| v.start);
+        // 网格/列表切换：布局立即切换，仅做 150ms 短促淡入（连续点击时从当前透明度接续）+ 子项错峰落入
+        let (view_alpha, view_in_start) = if let Some(a) = &self.view_anim {
+            let e = crate::motion::ease_enter(crate::motion::progress_ms(
+                a.start,
+                crate::motion::DUR_VIEW_FADE,
+            ));
+            // 连续点击时不再重置子项入场延迟，只做透明度平滑接续
+            let stagger = if a.from_alpha <= 0.001 { Some(a.start) } else { None };
+            (a.from_alpha + (1.0 - a.from_alpha) * e, stagger)
+        } else {
+            (1.0, None)
+        };
         for (pos, r) in layout.item_rects.iter().enumerate() {
             let Some(&vis) = order.get(pos) else { continue };
             let Some(&item_idx) = self.visible.get(vis) else { continue };
@@ -744,7 +753,7 @@ impl TidyApp {
         let (page_opacity, dx) = if let Some((t, _)) = &self.page_out {
             let p = crate::motion::progress_ms(*t, crate::motion::DUR_PAGE_OUT);
             let e = crate::motion::ease_exit(p);
-            (1.0 - e, -self.page_dir * 44.0 * layout.z * e)
+            (1.0 - e, -self.page_out_dir * 44.0 * layout.z * e)
         } else if let Some((t, d)) = &self.page_in {
             let p = crate::motion::progress_ms(*t, crate::motion::DUR_PAGE_IN);
             let e = crate::motion::ease_enter(p);
@@ -752,15 +761,7 @@ impl TidyApp {
         } else {
             (1.0, 0.0)
         };
-        let mut opacity = page_opacity;
-        if let Some(t) = view_out_start {
-            let e = crate::motion::ease_exit(crate::motion::progress_ms(t, crate::motion::DUR_VIEW_OUT));
-            opacity *= 1.0 - e;
-        }
-        if let Some(t) = view_in_start {
-            let e = crate::motion::ease_enter(crate::motion::progress_ms(t, crate::motion::DUR_VIEW_IN));
-            opacity *= e;
-        }
+        let opacity = page_opacity * view_alpha;
         let mut container = div()
             .absolute()
             .left(px(layout.content.x + dx))
@@ -778,25 +779,15 @@ impl TidyApp {
     }
 
     fn render_scrollbar(&self, layout: &Layout, pal: &Palette) -> Option<AnyElement> {
-        if layout.max_scroll <= 0.5 || layout.total_h <= layout.content.h {
-            return None;
-        }
-        let track_h = layout.content.h;
-        let thumb_h = ((track_h / layout.total_h) * track_h).clamp(28.0, track_h);
-        let ratio = if layout.max_scroll > 0.0 {
-            (layout.effective_scroll / layout.max_scroll).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let y = layout.content.y + ratio * (track_h - thumb_h);
-        let sb_w = (6.0 * layout.z).max(3.0);
+        let geom = crate::app::scrollbar_geom(layout)?;
+        let dragging = self.scroll_drag.is_some();
         Some(
             div()
                 .absolute()
-                .left(px(layout.content.right() - sb_w))
-                .top(px(y))
-                .w(px(sb_w))
-                .h(px(thumb_h))
+                .left(px(geom.thumb.x))
+                .top(px(geom.thumb.y))
+                .w(px(geom.thumb.w + if dragging { 1.0 } else { 0.0 }))
+                .h(px(geom.thumb.h))
                 .rounded(px(3.0 * layout.z))
                 .bg(pal.scrollbar)
                 .into_any_element(),

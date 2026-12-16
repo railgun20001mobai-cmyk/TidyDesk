@@ -365,18 +365,27 @@ impl TidyApp {
     }
 
     pub fn set_class(&mut self, name: String, cx: &mut Context<Self>) {
-        if self.current_class == name {
-            self.menu = None;
-            return;
-        }
+        self.menu = None;
         let mut names: Vec<String> = vec!["全部".into()];
         names.extend(self.categories.iter().map(|(n, _)| n.clone()));
-        let cur_i = names.iter().position(|n| n == &self.current_class).unwrap_or(0);
+        // 以“最终目标分类”为基准累计滚轮/点击步进；动画进行中只更新目标与方向，
+        // 不重置当前阶段计时与退场位移方向，避免快速来回滚动时画面抽搐。
+        let base = self
+            .pending_page_class
+            .clone()
+            .unwrap_or_else(|| self.current_class.clone());
+        if name == base {
+            return;
+        }
+        let base_i = names.iter().position(|n| n == &base).unwrap_or(0);
         let tgt_i = names.iter().position(|n| n == &name).unwrap_or(0);
-        self.page_dir = if tgt_i >= cur_i { 1.0 } else { -1.0 };
+        let dir = if tgt_i >= base_i { 1.0 } else { -1.0 };
+        self.page_dir = dir;
         self.pending_page_class = Some(name.clone());
-        self.page_out = Some((Instant::now(), name));
-        self.menu = None;
+        if self.page_out.is_none() && self.page_in.is_none() {
+            self.page_out_dir = dir;
+            self.page_out = Some((Instant::now(), name));
+        }
         cx.notify();
     }
 

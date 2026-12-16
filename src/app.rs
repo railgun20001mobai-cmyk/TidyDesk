@@ -99,6 +99,35 @@ impl Layout {
     }
 }
 
+/// 主内容区滚动条几何（渲染与命中/拖拽共用）
+#[derive(Clone, Copy, Debug)]
+pub struct ScrollbarGeom {
+    /// 滑块矩形
+    pub thumb: Rect,
+    pub track_y: f32,
+    pub track_h: f32,
+}
+
+pub fn scrollbar_geom(layout: &Layout) -> Option<ScrollbarGeom> {
+    if layout.max_scroll <= 0.5 || layout.total_h <= layout.content.h {
+        return None;
+    }
+    let track_h = layout.content.h;
+    let thumb_h = ((track_h / layout.total_h) * track_h).clamp(28.0, track_h);
+    let ratio = if layout.max_scroll > 0.0 {
+        (layout.effective_scroll / layout.max_scroll).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let y = layout.content.y + ratio * (track_h - thumb_h);
+    let sb_w = (6.0 * layout.z).max(3.0);
+    Some(ScrollbarGeom {
+        thumb: Rect::new(layout.content.right() - sb_w, y, sb_w, thumb_h),
+        track_y: layout.content.y,
+        track_h,
+    })
+}
+
 /// 条目星标图标的可点击区域（渲染与命中测试共用，对齐原版 .file-cl / .file-list-cl）
 pub fn item_star_rect(view: ViewMode, rect: Rect, z: f32) -> Rect {
     match view {
@@ -287,13 +316,19 @@ pub struct FlipAnim {
     pub dur_ms: u64,
 }
 
-/// 网格/列表切换动效：旧视图 110ms 淡出 → 切到新视图 → 220ms 淡入 + 子项依次落入
+/// 网格/列表切换动效：点击后立即切换布局，仅做短促淡入 + 子项依次落入；
+/// 连续点击时从当前透明度接续，避免闪烁和等待。
 #[derive(Clone, Debug)]
 pub struct ViewAnim {
     pub start: Instant,
-    pub from: ViewMode,
-    pub to: ViewMode,
-    pub swapped: bool,
+    pub from_alpha: f32,
+}
+
+/// 主内容区滚动条拖拽状态
+#[derive(Clone, Debug)]
+pub struct ScrollDrag {
+    /// 按下点相对滑块顶部的偏移
+    pub grab: f32,
 }
 
 /// 单条目的 hover 过渡（卡片上移 150ms / 图标放大 200ms）
@@ -358,6 +393,8 @@ pub struct TidyApp {
     pub page_out: Option<(Instant, String)>,
     pub page_in: Option<(Instant, f32)>,
     pub page_dir: f32,
+    /// 当前退场阶段锁定的滑动方向（动画期间改目标分类时不翻转正在播放的退场位移）
+    pub page_out_dir: f32,
     pub pending_page_class: Option<String>,
     pub clock: String,
     pub clock_sec: u64,
@@ -410,6 +447,8 @@ pub struct TidyApp {
     pub toggle_anims: HashMap<String, (Instant, f32, f32)>,
     /// 呼出后延迟刷新内容，避免磁盘扫描与滑入动画抢主线程
     pub pending_reload_at: Option<Instant>,
+    /// 主内容区滚动条拖拽
+    pub scroll_drag: Option<ScrollDrag>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -696,6 +735,7 @@ impl TidyApp {
             page_out: None,
             page_in: None,
             page_dir: 1.0,
+            page_out_dir: 1.0,
             pending_page_class: None,
             clock: win32::clock_full_str(),
             clock_sec: 0,
@@ -733,6 +773,7 @@ impl TidyApp {
             hover_anims: HashMap::new(),
             toggle_anims: HashMap::new(),
             pending_reload_at: None,
+            scroll_drag: None,
         };
 
         app.reload_all();
@@ -829,15 +870,16 @@ impl TidyApp {
         // 3. 热区与自动收起
         self.tick_hotzone(cx, &mut dirty);
 
-        // 4. 分类翻页两段式动画
+        // 4. 分类翻页两段式动画（动画期间的新目标先缓冲在 pending_page_class，不打断当前阶段）
         if let Some((t, _)) = &self.page_out {
             if t.elapsed().as_secs_f32() * 1000.0 >= crate::motion::DUR_PAGE_OUT {
-                let pending = self.pending_page_class.take();
-                if let Some(name) = pending {
-                    self.current_class = name;
-                    self.selected.clear();
-                    self.scroll_y = 0.0;
-                    self.recompute_visible();
+                if let Some(name) = self.pending_page_class.take() {
+                    if name != self.current_class {
+                        self.current_class = name;
+                        self.selected.clear();
+                        self.scroll_y = 0.0;
+                        self.recompute_visible();
+                    }
                 }
                 let dir = self.page_dir;
                 self.page_in = Some((Instant::now(), dir));
@@ -845,9 +887,18 @@ impl TidyApp {
                 dirty = true;
             }
         }
-        if let Some((t, _)) = self.page_in {
+        if let Some((t, _)) = &self.page_in {
             if t.elapsed().as_secs_f32() * 1000.0 >= crate::motion::DUR_PAGE_IN {
                 self.page_in = None;
+                // 进场期间又有新的目标分类：本段结束后立即续接下一段退场
+                if let Some(p) = self.pending_page_class.clone() {
+                    if p != self.current_class {
+                        self.page_out_dir = self.page_dir;
+                        self.page_out = Some((Instant::now(), p));
+                    } else {
+                        self.pending_page_class = None;
+                    }
+                }
                 dirty = true;
             }
         }
@@ -863,21 +914,9 @@ impl TidyApp {
             }
         }
 
-        // 4.6 网格/列表切换动效状态机
-        if let Some(anim) = self.view_anim.clone() {
-            let el = anim.start.elapsed().as_secs_f32() * 1000.0;
-            if !anim.swapped {
-                if el >= crate::motion::DUR_VIEW_OUT {
-                    self.view = anim.to;
-                    self.view_anim = Some(ViewAnim {
-                        start: Instant::now(),
-                        from: anim.from,
-                        to: anim.to,
-                        swapped: true,
-                    });
-                    dirty = true;
-                }
-            } else if el >= crate::motion::DUR_VIEW_IN {
+        // 4.6 网格/列表切换淡入计时（布局已即时切换，动画只负责透明度恢复）
+        if let Some(anim) = &self.view_anim {
+            if anim.start.elapsed().as_secs_f32() * 1000.0 >= crate::motion::DUR_VIEW_FADE {
                 self.view_anim = None;
                 dirty = true;
             }
@@ -1179,6 +1218,11 @@ impl TidyApp {
         self.panel_anim = Some((Instant::now(), false));
         self.pending_reload_at = None;
         self.view_anim = None;
+        self.page_out = None;
+        self.page_in = None;
+        self.pending_page_class = None;
+        self.page_out_dir = 1.0;
+        self.scroll_drag = None;
         self.hover_anims.clear();
         self.toggle_anims.clear();
         self.dialog_open_at = None;

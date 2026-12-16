@@ -16,11 +16,11 @@ pub const DUR_PANEL_OUT: f32 = 240.0;
 pub const DUR_REORDER: f32 = 600.0;
 pub const DUR_PAGE_OUT: f32 = 110.0;
 pub const DUR_PAGE_IN: f32 = 190.0;
-pub const DUR_VIEW_OUT: f32 = 110.0;
-pub const DUR_VIEW_IN: f32 = 220.0;
-pub const DUR_ITEM_IN: f32 = 120.0;
-pub const ITEM_STAGGER_STEP: f32 = 12.0;
-pub const ITEM_STAGGER_MAX: f32 = 96.0;
+/// 网格/列表视图切换：立即切换布局，仅对内容做短促淡入（避免长缓冲导致连点不跟手）
+pub const DUR_VIEW_FADE: f32 = 150.0;
+pub const DUR_ITEM_IN: f32 = 100.0;
+pub const ITEM_STAGGER_STEP: f32 = 6.0;
+pub const ITEM_STAGGER_MAX: f32 = 48.0;
 pub const DUR_MENU: f32 = 110.0;
 pub const DUR_HOVER_MOVE: f32 = 150.0;
 pub const DUR_HOVER_ICON: f32 = 200.0;
