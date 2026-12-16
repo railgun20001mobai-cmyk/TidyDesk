@@ -522,21 +522,24 @@ impl TidyApp {
         }
     }
 
+    pub fn set_dialog(&mut self, kind: DialogKind) {
+        self.dialog = Some(DialogState { kind });
+        self.dialog_error = None;
+        self.dialog_open_at = Some(Instant::now());
+    }
+
     pub fn open_group_view(&mut self, gid: String, name: String, cx: &mut Context<Self>) {
         let items = files::group_contents(&gid);
-        self.dialog = Some(DialogState {
-            kind: DialogKind::GroupView {
-                gid,
-                name,
-                scroll: 0.0,
-                selected: None,
-                items,
-            },
+        self.set_dialog(DialogKind::GroupView {
+            gid,
+            name,
+            scroll: 0.0,
+            selected: None,
+            items,
         });
         self.menu = None;
         self.submenu_parent = None;
         self.settings_open = false;
-        self.dialog_error = None;
         self.selected.clear();
         cx.notify();
     }
@@ -583,6 +586,7 @@ impl TidyApp {
         cx: &mut Context<Self>,
     ) {
         self.submenu_parent = None;
+        self.menu_open_at = Some(Instant::now());
         self.menu = Some(MenuState {
             pos,
             items,
@@ -822,15 +826,11 @@ impl TidyApp {
                     .and_then(|v| v.as_str())
                     .unwrap_or("应用组")
                     .to_string();
-                self.dialog = Some(DialogState {
-                    kind: DialogKind::ConfirmDeleteGroup { gid: gid.clone(), name },
-                });
-                self.dialog_error = None;
+                self.set_dialog(DialogKind::ConfirmDeleteGroup { gid: gid.clone(), name });
             }
             MenuAction::NewFile(kind) => {
                 // 原版点“新建”先打开新建文件对话框
-                self.dialog = Some(DialogState { kind: DialogKind::NewFile { kind } });
-                self.dialog_error = None;
+                self.set_dialog(DialogKind::NewFile { kind });
                 self.needs_focus_root = true;
             }
             MenuAction::NewGroup => {
@@ -840,10 +840,7 @@ impl TidyApp {
                 self.do_paste();
             }
             MenuAction::DeleteFile { path, name } => {
-                self.dialog = Some(DialogState {
-                    kind: DialogKind::DeleteFile { path, name },
-                });
-                self.dialog_error = None;
+                self.set_dialog(DialogKind::DeleteFile { path, name });
             }
         }
         let _ = group_gid_ctx;
@@ -911,8 +908,7 @@ impl TidyApp {
     }
 
     pub fn open_new_group_dialog(&mut self, cx: &mut Context<Self>) {
-        self.dialog = Some(DialogState { kind: DialogKind::NewGroup });
-        self.dialog_error = None;
+        self.set_dialog(DialogKind::NewGroup);
         self.dialog_input.update(cx, |i, cx| {
             i.set_text_silent("", cx);
             i.set_placeholder_silent("输入新文件名", cx);
@@ -973,10 +969,7 @@ impl TidyApp {
     // ===== 对话框开启 =====
 
     fn open_rename_dialog(&mut self, path: String, is_group: bool, prefill: &str, cx: &mut Context<Self>) {
-        self.dialog = Some(DialogState {
-            kind: DialogKind::Rename { path, is_group },
-        });
-        self.dialog_error = None;
+        self.set_dialog(DialogKind::Rename { path, is_group });
         self.dialog_input.update(cx, |i, cx| {
             i.set_text_silent(prefill, cx);
             i.set_placeholder_silent("输入新文件名", cx);
@@ -988,10 +981,7 @@ impl TidyApp {
     }
 
     pub fn open_group_rename_dialog(&mut self, gid: String, prefill: &str, cx: &mut Context<Self>) {
-        self.dialog = Some(DialogState {
-            kind: DialogKind::GroupRename { gid },
-        });
-        self.dialog_error = None;
+        self.set_dialog(DialogKind::GroupRename { gid });
         self.dialog_input.update(cx, |i, cx| {
             i.set_text_silent(prefill, cx);
             i.set_placeholder_silent("输入新文件名", cx);
@@ -1004,10 +994,7 @@ impl TidyApp {
 
     pub fn open_new_category_dialog(&mut self, cx: &mut Context<Self>) {
         let selected = self.selected.clone();
-        self.dialog = Some(DialogState {
-            kind: DialogKind::NewCategory { selected, scroll: 0.0 },
-        });
-        self.dialog_error = None;
+        self.set_dialog(DialogKind::NewCategory { selected, scroll: 0.0 });
         self.dialog_input.update(cx, |i, cx| {
             i.set_text_silent("", cx);
             i.set_placeholder_silent("分类名", cx);
@@ -1021,14 +1008,11 @@ impl TidyApp {
 
     pub fn open_edit_category_dialog(&mut self, name: &str, cx: &mut Context<Self>) {
         let selected = self.class_member_paths(name);
-        self.dialog = Some(DialogState {
-            kind: DialogKind::EditCategory {
-                original: name.to_string(),
-                selected,
-                scroll: 0.0,
-            },
+        self.set_dialog(DialogKind::EditCategory {
+            original: name.to_string(),
+            selected,
+            scroll: 0.0,
         });
-        self.dialog_error = None;
         self.dialog_input.update(cx, |i, cx| {
             i.set_text_silent(name, cx);
             i.set_placeholder_silent("分类名", cx);
@@ -1048,6 +1032,7 @@ impl TidyApp {
 
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = true;
+        self.settings_open_at = Some(Instant::now());
         self.settings_scroll = 0.0;
         self.menu = None;
         self.dialog = None;
@@ -1455,7 +1440,7 @@ impl TidyApp {
                         if dx.abs() > 0.5 || dy.abs() > 0.5 {
                             self.anims.insert(
                                 item.file_path.clone(),
-                                FlipAnim { dx, dy, start: Instant::now(), dur_ms: 280 },
+                                FlipAnim { dx, dy, start: Instant::now(), dur_ms: crate::motion::DUR_REORDER as u64 },
                             );
                         }
                     }
@@ -1515,6 +1500,7 @@ impl TidyApp {
             SettingsAction::Close => {
                 self.finish_hotkey_capture(true, cx);
                 self.settings_open = false;
+                self.toggle_anims.clear();
                 self.settings_scroll = 0.0;
                 self.select_popup = None;
                 self.needs_focus_root = true;

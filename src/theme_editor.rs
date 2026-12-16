@@ -1,6 +1,7 @@
 //! 自定义主题编辑器：调色板预览、布局/渲染与点击命中（对齐原版 #themeEditorOverlay）。
 
 use gpui::*;
+use std::time::Instant;
 
 use crate::app::*;
 use crate::render::fa_icon;
@@ -265,6 +266,7 @@ impl TidyApp {
         self.theme_editor = None;
         self.palette = Palette::for_config(&self.cfg);
         self.settings_open = true;
+        self.settings_open_at = Some(Instant::now());
         self.select_popup = None;
         self.hover = None;
         cx.notify();
@@ -277,6 +279,7 @@ impl TidyApp {
         crate::config::update("userTheme", state.config.to_json());
         self.refresh_cfg_only();
         self.settings_open = true;
+        self.settings_open_at = Some(Instant::now());
         self.select_popup = None;
         self.hover = None;
         cx.notify();

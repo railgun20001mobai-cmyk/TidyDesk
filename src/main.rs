@@ -13,6 +13,7 @@ mod icons;
 mod input;
 mod interaction;
 mod logging;
+mod motion;
 mod order;
 mod preview;
 mod render;

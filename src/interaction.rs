@@ -145,10 +145,20 @@ impl TidyApp {
             return;
         }
         if layout.view_btn.contains(x, y) {
-            let next = if self.view == ViewMode::Grid { "list" } else { "block" };
-            config::update("view", serde_json::json!(next));
-            self.refresh_cfg_only();
-            cx.notify();
+            // 网格/列表切换：旧视图 110ms 淡出 → 新视图 220ms 淡入 + 子项依次落入
+            if self.view_anim.is_none() {
+                let next = if self.view == ViewMode::Grid { ViewMode::List } else { ViewMode::Grid };
+                let next_cfg = if next == ViewMode::List { "list" } else { "block" };
+                config::update("view", serde_json::json!(next_cfg));
+                self.cfg.view = next_cfg.to_string();
+                self.view_anim = Some(ViewAnim {
+                    start: Instant::now(),
+                    from: self.view,
+                    to: next,
+                    swapped: false,
+                });
+                cx.notify();
+            }
             return;
         }
         if layout.settings_btn.contains(x, y) {
@@ -414,7 +424,7 @@ impl TidyApp {
                                         if ddx.abs() > 0.5 || ddy.abs() > 0.5 {
                                             self.anims.insert(
                                                 path,
-                                                FlipAnim { dx: ddx, dy: ddy, start: Instant::now(), dur_ms: 220 },
+                                                FlipAnim { dx: ddx, dy: ddy, start: Instant::now(), dur_ms: crate::motion::DUR_REORDER as u64 },
                                             );
                                         }
                                     }
@@ -561,10 +571,7 @@ impl TidyApp {
                 hover = Some(HoverState::Item(v));
             }
         }
-        if self.hover != hover {
-            self.hover = hover;
-            cx.notify();
-        }
+        self.update_hover(hover, cx);
     }
 
     pub fn on_scroll_wheel(&mut self, ev: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -732,8 +739,7 @@ impl TidyApp {
                     .file_name()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_default();
-                self.dialog = Some(DialogState { kind: DialogKind::DeleteFile { path, name } });
-                self.dialog_error = None;
+                self.set_dialog(DialogKind::DeleteFile { path, name });
                 cx.notify();
             }
         }

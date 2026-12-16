@@ -41,7 +41,8 @@ features = [
 ]
 
 [profile.release]
-opt-level = "z"
+# 动画/渲染在 CPU 侧也有逐帧开销：优先运行速度（原 "z" 偏体积优化）
+opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"

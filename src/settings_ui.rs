@@ -3,6 +3,7 @@
 
 use gpui::*;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use crate::app::*;
 use crate::config;
@@ -778,34 +779,56 @@ impl TidyApp {
                                 .into_any_element(),
                         );
                     }
-                    let mut sw = div()
+                    // 原版开关 knob 过渡：200ms ease-enter；GPUI 无法做颜色插值，用 accent 叠层透明度过渡
+                    let tv = if let Some((t, from, to)) = self.toggle_anims.get(label) {
+                        let e = crate::motion::ease_enter(crate::motion::progress_ms(
+                            *t,
+                            crate::motion::DUR_ENTER,
+                        ));
+                        from + (to - from) * e
+                    } else if *on {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    let sw_bg = if pal.dark {
+                        hs(0x4a4a4a)
+                    } else {
+                        hs(0xcccccc)
+                    };
+                    let knob = 16.0 * z;
+                    let knob_x = 4.0 * z + (sw_w - knob - 8.0 * z) * tv;
+                    let sw = div()
                         .absolute()
                         .left(px(sw_x))
                         .top(px(sw_y))
                         .w(px(sw_w))
                         .h(px(sw_h))
                         .rounded(px(sw_h * 0.5))
-                        .bg(if *on {
-                            pal.accent
-                        } else if pal.dark {
-                            hs(0x4a4a4a)
-                        } else {
-                            hs(0xcccccc)
-                        })
+                        .bg(sw_bg)
                         .opacity(disabled_opacity)
-                        .cursor_pointer();
-                    let knob = 16.0 * z;
-                    let knob_x = if *on { sw_w - knob - 4.0 * z } else { 4.0 * z };
-                    sw = sw.child(
-                        div()
-                            .absolute()
-                            .left(px(knob_x))
-                            .top(px((sw_h - knob) * 0.5))
-                            .w(px(knob))
-                            .h(px(knob))
-                            .rounded_full()
-                            .bg(hs(0xffffff)),
-                    );
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(0.0))
+                                .top(px(0.0))
+                                .w(px(sw_w))
+                                .h(px(sw_h))
+                                .rounded(px(sw_h * 0.5))
+                                .bg(pal.accent)
+                                .opacity(tv),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .left(px(knob_x))
+                                .top(px((sw_h - knob) * 0.5))
+                                .w(px(knob))
+                                .h(px(knob))
+                                .rounded_full()
+                                .bg(hs(0xffffff)),
+                        );
                     inner.push(sw.into_any_element());
                 }
                 SettingsWidgetKind::Select { label, value, .. } => {
@@ -1479,7 +1502,7 @@ impl TidyApp {
                 continue;
             }
             match &w.kind {
-                SettingsWidgetKind::Toggle { action, extra, .. } => {
+                SettingsWidgetKind::Toggle { label, on, action, extra } => {
                     if let Some((_, _, ex_action)) = extra {
                         let sw_x = rect.right() - 50.0 * z;
                         let bw = 104.0 * z;
@@ -1493,6 +1516,9 @@ impl TidyApp {
                         }
                     }
                     if rect.contains(x, y) {
+                        let cur = if *on { 1.0 } else { 0.0 };
+                        self.toggle_anims
+                            .insert(label.clone(), (Instant::now(), cur, 1.0 - cur));
                         let act = action.clone();
                         self.apply_settings_action(act, cx);
                         return true;

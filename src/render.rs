@@ -3,11 +3,10 @@
 use gpui::*;
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::time::Instant;
 
 use crate::actions::{category_dialog_rows, dialog_ui, new_file_kind_label};
 use crate::app::*;
-use crate::files::{FileItem, ItemKind};
+use crate::files::FileItem;
 use crate::input::TextInput;
 use crate::theme::Palette;
 
@@ -152,6 +151,7 @@ impl TidyApp {
         oy: f32,
         pal: &Palette,
         z: f32,
+        item_alpha: f32,
     ) -> AnyElement {
         let lx = pos_rect.x - content_origin.0 + ox;
         let ly = pos_rect.y - content_origin.1 + oy;
@@ -184,7 +184,7 @@ impl TidyApp {
             } else {
                 TRANSPARENT
             })
-            .opacity(if hovered || selected { 1.0 } else { 0.9 });
+            .opacity((if hovered || selected { 1.0 } else { 0.9 }) * item_alpha);
         if hovered {
             card = card.shadow_lg();
         }
@@ -272,6 +272,7 @@ impl TidyApp {
         selected: bool,
         pal: &Palette,
         z: f32,
+        item_alpha: f32,
     ) -> AnyElement {
         let lx = pos_rect.x - content_origin.0 + ox;
         let ly = pos_rect.y - content_origin.1 + oy;
@@ -296,7 +297,8 @@ impl TidyApp {
                 row_hover
             } else {
                 TRANSPARENT
-            });
+            })
+            .opacity(item_alpha);
         if selected {
             row = row
                 .border(px(2.0))
@@ -679,6 +681,9 @@ impl TidyApp {
             .map(|p| p.dragged_paths.iter().cloned().collect())
             .unwrap_or_default();
         let origin = (layout.content.x, layout.content.y);
+        // 网格/列表切换：旧视图 110ms 淡出；切换后新视图 220ms 淡入，子项 120ms 依次落入（最多延迟 96ms）
+        let view_in_start = self.view_anim.as_ref().filter(|v| v.swapped).map(|v| v.start);
+        let view_out_start = self.view_anim.as_ref().filter(|v| !v.swapped).map(|v| v.start);
         for (pos, r) in layout.item_rects.iter().enumerate() {
             let Some(&vis) = order.get(pos) else { continue };
             let Some(&item_idx) = self.visible.get(vis) else { continue };
@@ -693,17 +698,33 @@ impl TidyApp {
             let mut oy = 0.0;
             if let Some(a) = self.anims.get(&item.file_path) {
                 let p = (a.start.elapsed().as_secs_f32() * 1000.0 / a.dur_ms as f32).clamp(0.0, 1.0);
-                let e = ease_out_cubic(p);
+                // 原版 FLIP：600ms + 进场曲线 cubic-bezier(0.2, 0, 0, 1)
+                let e = crate::motion::ease_enter(p);
                 ox = a.dx * (1.0 - e);
                 oy = a.dy * (1.0 - e);
             }
             let hovered = matches!(self.hover, Some(HoverState::Item(v)) if v == vis);
+            let hover_card = self.hover_value(vis, crate::motion::DUR_HOVER_MOVE);
+            let hover_icon = self.hover_value(vis, crate::motion::DUR_HOVER_ICON);
+            let mut item_alpha = 1.0_f32;
+            if let Some(t) = view_in_start {
+                let delay = ((pos as f32) * crate::motion::ITEM_STAGGER_STEP)
+                    .min(crate::motion::ITEM_STAGGER_MAX);
+                let el = t.elapsed().as_secs_f32() * 1000.0;
+                let ip = crate::motion::clamp01((el - delay) / crate::motion::DUR_ITEM_IN);
+                let ie = crate::motion::ease_enter(ip);
+                item_alpha = 0.35 + 0.65 * ie;
+                oy += 10.0 * layout.z * (1.0 - ie);
+            }
             let selected = self.selected.contains(&item.file_path);
             if self.view == ViewMode::Grid {
+                // hover 轻抬 2px + 图标放大 6%（原版 transform/scale，无变换矩阵时用尺寸和偏移近似）
+                oy -= 2.0 * layout.z * hover_card;
+                let icon_sz = layout.icon_size * (1.0 + 0.06 * hover_icon);
                 children.push(self.render_item_card(
                     item,
                     *r,
-                    layout.icon_size,
+                    icon_sz,
                     hovered,
                     selected,
                     origin,
@@ -711,21 +732,35 @@ impl TidyApp {
                     oy,
                     pal,
                     layout.z,
+                    item_alpha,
                 ));
             } else {
-                children.push(self.render_item_row(item, *r, origin, ox, oy, hovered, selected, pal, layout.z));
+                children.push(self.render_item_row(
+                    item, *r, origin, ox, oy, hovered, selected, pal, layout.z, item_alpha,
+                ));
             }
         }
-        let (opacity, dx) = if let Some((t, _)) = &self.page_out {
-            let p = (t.elapsed().as_secs_f32() * 1000.0 / 110.0).clamp(0.0, 1.0);
-            (1.0 - 0.8 * p, -self.page_dir * 30.0 * ease_out_cubic(p))
+        // 分类翻页：退场 110ms 加速向左/右 -44px 淡出；进场 190ms 减速从 +52px 滑入
+        let (page_opacity, dx) = if let Some((t, _)) = &self.page_out {
+            let p = crate::motion::progress_ms(*t, crate::motion::DUR_PAGE_OUT);
+            let e = crate::motion::ease_exit(p);
+            (1.0 - e, -self.page_dir * 44.0 * layout.z * e)
         } else if let Some((t, d)) = &self.page_in {
-            let p = (t.elapsed().as_secs_f32() * 1000.0 / 240.0).clamp(0.0, 1.0);
-            let e = ease_out_cubic(p);
-            (e, *d * 26.0 * (1.0 - e))
+            let p = crate::motion::progress_ms(*t, crate::motion::DUR_PAGE_IN);
+            let e = crate::motion::ease_enter(p);
+            (e, *d * 52.0 * layout.z * (1.0 - e))
         } else {
             (1.0, 0.0)
         };
+        let mut opacity = page_opacity;
+        if let Some(t) = view_out_start {
+            let e = crate::motion::ease_exit(crate::motion::progress_ms(t, crate::motion::DUR_VIEW_OUT));
+            opacity *= 1.0 - e;
+        }
+        if let Some(t) = view_in_start {
+            let e = crate::motion::ease_enter(crate::motion::progress_ms(t, crate::motion::DUR_VIEW_IN));
+            opacity *= e;
+        }
         let mut container = div()
             .absolute()
             .left(px(layout.content.x + dx))
@@ -916,12 +951,20 @@ impl TidyApp {
             Some(HoverState::SubMenu(j)) => Some(j),
             _ => None,
         };
+        // 右键菜单 quickIn：110ms 淡入 + translateY(-4px→0)
+        let (m_alpha, m_dy) = if let Some(t) = self.menu_open_at {
+            let e = crate::motion::ease_enter(crate::motion::progress_ms(t, crate::motion::DUR_MENU));
+            (e, -4.0 * z * (1.0 - e))
+        } else {
+            (1.0, 0.0)
+        };
         let mut wrap = div()
             .absolute()
             .left(px(0.0))
-            .top(px(0.0))
+            .top(px(m_dy))
             .w(px(layout.w))
-            .h(px(layout.h));
+            .h(px(layout.h))
+            .opacity(m_alpha);
         wrap = wrap.child(self.render_menu_panel(&menu.items, menu.menu_rect, pal, z, hover_main, false));
         if let Some(pi) = self.submenu_parent {
             if let Some(sr) = submenu_rect(
@@ -1700,6 +1743,24 @@ impl TidyApp {
             }
         }
         let _ = cx;
+        // 对话框弹簧进场（原版 springIn，300ms）：遮罩保持不动，容器层做透明度 + translateY 关键帧
+        if let Some(t) = self.dialog_open_at {
+            let p = crate::motion::progress_ms(t, crate::motion::DUR_SPRING);
+            if p < 1.0 && !out.is_empty() {
+                let (alpha, dy, _scale) = crate::motion::spring_in(p);
+                let overlay = out.remove(0);
+                let wrapped = div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(dy * layout.z))
+                    .w(px(layout.w))
+                    .h(px(layout.h))
+                    .opacity(alpha)
+                    .children(out)
+                    .into_any_element();
+                return vec![overlay, wrapped];
+            }
+        }
         out
     }
 }
@@ -1730,11 +1791,11 @@ impl Render for TidyApp {
         let size = window.bounds().size;
         self.view_w = size.width.as_f32();
         self.view_h = size.height.as_f32();
-        let l0 = self.compute_layout(self.view_w, self.view_h);
-        if self.scroll_y > l0.max_scroll {
-            self.scroll_y = l0.max_scroll;
+        let mut layout = self.compute_layout(self.view_w, self.view_h);
+        if self.scroll_y > layout.max_scroll {
+            self.scroll_y = layout.max_scroll;
+            layout = self.compute_layout(self.view_w, self.view_h);
         }
-        let layout = self.compute_layout(self.view_w, self.view_h);
 
         // 焦点与输入框预填
         if self.needs_focus_dialog {
@@ -1833,20 +1894,69 @@ impl Render for TidyApp {
                 );
             }
         }
-        children.extend(self.render_header(&layout, &pal, cx));
-        children.extend(self.render_sidebar(&layout, &pal));
-        children.push(self.render_content(&layout, &pal));
+        // 主内容（头部/侧栏/文件区/拖拽层）包一层面板内容进场动效：
+        // 进场 340ms 淡入 + translateY(8px→0)；退场 240ms 淡出 + translateY(0→6px)
+        let (panel_alpha, panel_dy) = if let Some((t, is_in)) = self.panel_anim {
+            if is_in {
+                let e = crate::motion::ease_enter(crate::motion::progress_ms(t, crate::motion::DUR_PANEL_IN));
+                (e, 8.0 * layout.z * (1.0 - e))
+            } else {
+                let e = crate::motion::ease_exit(crate::motion::progress_ms(t, crate::motion::DUR_PANEL_OUT));
+                (1.0 - e, 6.0 * layout.z * e)
+            }
+        } else {
+            (1.0, 0.0)
+        };
+        let mut main_children: Vec<AnyElement> = Vec::new();
+        main_children.extend(self.render_header(&layout, &pal, cx));
+        main_children.extend(self.render_sidebar(&layout, &pal));
+        main_children.push(self.render_content(&layout, &pal));
         if let Some(sb) = self.render_scrollbar(&layout, &pal) {
-            children.push(sb);
+            main_children.push(sb);
         }
         if let Some(ghost) = self.render_drag_ghost(&layout, &pal) {
-            children.push(ghost);
+            main_children.push(ghost);
         }
         if let Some(m) = self.render_marquee(&pal) {
-            children.push(m);
+            main_children.push(m);
         }
+        children.push(
+            div()
+                .absolute()
+                .left(px(0.0))
+                .top(px(panel_dy))
+                .w(px(layout.w))
+                .h(px(layout.h))
+                .opacity(panel_alpha)
+                .children(main_children)
+                .into_any_element(),
+        );
         if self.settings_open {
-            children.extend(self.render_settings_modal(&layout, &pal));
+            let sm = self.render_settings_modal(&layout, &pal);
+            let (s_alpha, s_dx) = if let Some(t) = self.settings_open_at {
+                let e = crate::motion::ease_enter(crate::motion::progress_ms(
+                    t,
+                    crate::motion::DUR_PANEL_MODAL,
+                ));
+                (e, 18.0 * layout.z * (1.0 - e))
+            } else {
+                (1.0, 0.0)
+            };
+            if s_alpha < 0.999 || s_dx.abs() > 0.01 {
+                children.push(
+                    div()
+                        .absolute()
+                        .left(px(s_dx))
+                        .top(px(0.0))
+                        .w(px(layout.w))
+                        .h(px(layout.h))
+                        .opacity(s_alpha)
+                        .children(sm)
+                        .into_any_element(),
+                );
+            } else {
+                children.extend(sm);
+            }
             if let Some(popup) = self.render_select_popup(&layout, &pal) {
                 children.push(popup);
             }
@@ -1894,7 +2004,8 @@ impl Render for TidyApp {
         } else {
             root
         };
-        root.track_focus(&self.focus_handle)
+        let root = root
+            .track_focus(&self.focus_handle)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -1902,8 +2013,12 @@ impl Render for TidyApp {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll(cx.listener(Self::on_scroll_wheel))
             .on_key_down(cx.listener(Self::on_key_down))
-            .children(children)
+            .children(children);
+        // 与垂直同步/帧源对齐地请求下一帧；不要再用 16ms tick 去 notify，避免节拍错位掉帧
+        if self.wants_animation_frame() {
+            window.request_animation_frame();
+        }
+        root
     }
 }
 
-fn _unused(_: &Instant, _: &ItemKind) {}

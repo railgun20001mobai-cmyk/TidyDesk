@@ -443,7 +443,9 @@ fn client_insets(hwnd: HWND) -> (i32, i32, i32, i32) {
 /// 仅移动窗口（不改尺寸、不激活、不改 Z 序），滑入/滑出动画每帧调用。
 /// x/y 为目标客户区左上角的屏幕物理坐标，内部换算成窗口外框坐标。
 pub fn move_window(hwnd_raw: isize, x: i32, y: i32) {
-    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_NOACTIVATE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER,
+    };
     if hwnd_raw > 0 {
         let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
         let (il, it, _, _) = client_insets(hwnd);
@@ -455,7 +457,8 @@ pub fn move_window(hwnd_raw: isize, x: i32, y: i32) {
                 y - it,
                 0,
                 0,
-                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                // 只移动不重绘：避免滑入/滑出时每 6ms 触发一次全量 WM_PAINT
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW,
             );
         }
     }

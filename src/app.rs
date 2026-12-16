@@ -287,6 +287,23 @@ pub struct FlipAnim {
     pub dur_ms: u64,
 }
 
+/// 网格/列表切换动效：旧视图 110ms 淡出 → 切到新视图 → 220ms 淡入 + 子项依次落入
+#[derive(Clone, Debug)]
+pub struct ViewAnim {
+    pub start: Instant,
+    pub from: ViewMode,
+    pub to: ViewMode,
+    pub swapped: bool,
+}
+
+/// 单条目的 hover 过渡（卡片上移 150ms / 图标放大 200ms）
+#[derive(Clone, Debug)]
+pub struct HoverAnim {
+    pub start: Instant,
+    pub from: f32,
+    pub to: f32,
+}
+
 /// 「调整尺寸」拖拽状态（左/右/上/下边缘或角）
 #[derive(Clone, Debug)]
 pub struct FitDrag {
@@ -379,6 +396,20 @@ pub struct TidyApp {
     pub fit_drag: Option<FitDrag>,
     /// 当前鼠标悬停的缩放手柄位标志（仅用于光标样式）
     pub fit_hover_edges: u8,
+    /// 面板内容层进出场动效（Instant, 进场=true）
+    pub panel_anim: Option<(Instant, bool)>,
+    /// 网格/列表切换动效
+    pub view_anim: Option<ViewAnim>,
+    /// 对话框/菜单/设置面板打开时刻（弹簧进场 / 快速缩放 / 侧滑）
+    pub dialog_open_at: Option<Instant>,
+    pub menu_open_at: Option<Instant>,
+    pub settings_open_at: Option<Instant>,
+    /// 条目 hover 过渡
+    pub hover_anims: HashMap<usize, HoverAnim>,
+    /// 设置开关拨钮过渡（按控件 label 记录：起点、从、到）
+    pub toggle_anims: HashMap<String, (Instant, f32, f32)>,
+    /// 呼出后延迟刷新内容，避免磁盘扫描与滑入动画抢主线程
+    pub pending_reload_at: Option<Instant>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -517,16 +548,6 @@ pub fn generous_hot_zone(cfg: &Config) -> (i32, i32, i32, i32) {
     }
 }
 
-pub fn ease_out_cubic(p: f32) -> f32 {
-    let p = p.clamp(0.0, 1.0);
-    1.0 - (1.0 - p).powi(3)
-}
-
-pub fn ease_in_cubic(p: f32) -> f32 {
-    let p = p.clamp(0.0, 1.0);
-    p * p * p
-}
-
 /// 近似估算文本宽度（用于面包屑点击区域）。
 pub fn text_width(s: &str, size: f32) -> f32 {
     let mut w = 0.0;
@@ -596,7 +617,12 @@ fn slide_thread(hwnd: isize, from: (i32, i32), to: (i32, i32), dur_ms: u64, exit
         }
         let el = t0.elapsed().as_millis() as f32;
         let p = (el / dur_ms as f32).min(1.0);
-        let e = if exit { ease_in_cubic(p) } else { ease_out_cubic(p) };
+        // 与 frame.css 的面板进出场曲线一致：进场减速、退场加速
+        let e = if exit {
+            crate::motion::ease_exit(p)
+        } else {
+            crate::motion::ease_enter(p)
+        };
         let x = from.0 as f32 + (to.0 - from.0) as f32 * e;
         let y = from.1 as f32 + (to.1 - from.1) as f32 * e;
         win32::move_window(hwnd, x.round() as i32, y.round() as i32);
@@ -699,6 +725,14 @@ impl TidyApp {
             fit_mode: false,
             fit_drag: None,
             fit_hover_edges: 0,
+            panel_anim: None,
+            view_anim: None,
+            dialog_open_at: None,
+            menu_open_at: None,
+            settings_open_at: None,
+            hover_anims: HashMap::new(),
+            toggle_anims: HashMap::new(),
+            pending_reload_at: None,
         };
 
         app.reload_all();
@@ -797,7 +831,7 @@ impl TidyApp {
 
         // 4. 分类翻页两段式动画
         if let Some((t, _)) = &self.page_out {
-            if t.elapsed().as_millis() >= 110 {
+            if t.elapsed().as_secs_f32() * 1000.0 >= crate::motion::DUR_PAGE_OUT {
                 let pending = self.pending_page_class.take();
                 if let Some(name) = pending {
                     self.current_class = name;
@@ -812,10 +846,8 @@ impl TidyApp {
             }
         }
         if let Some((t, _)) = self.page_in {
-            if t.elapsed().as_millis() >= 240 {
+            if t.elapsed().as_secs_f32() * 1000.0 >= crate::motion::DUR_PAGE_IN {
                 self.page_in = None;
-                dirty = true;
-            } else {
                 dirty = true;
             }
         }
@@ -831,15 +863,81 @@ impl TidyApp {
             }
         }
 
-        // 5. 动画清理与拖动自动滚动
+        // 4.6 网格/列表切换动效状态机
+        if let Some(anim) = self.view_anim.clone() {
+            let el = anim.start.elapsed().as_secs_f32() * 1000.0;
+            if !anim.swapped {
+                if el >= crate::motion::DUR_VIEW_OUT {
+                    self.view = anim.to;
+                    self.view_anim = Some(ViewAnim {
+                        start: Instant::now(),
+                        from: anim.from,
+                        to: anim.to,
+                        swapped: true,
+                    });
+                    dirty = true;
+                }
+            } else if el >= crate::motion::DUR_VIEW_IN {
+                self.view_anim = None;
+                dirty = true;
+            }
+        }
+
+        // 4.7 呼出后延迟刷新（原版推迟 420ms，避免全量扫描与滑入动画抢主线程）
+        if let Some(t) = self.pending_reload_at {
+            if Instant::now() >= t {
+                self.pending_reload_at = None;
+                self.reload_all();
+                dirty = true;
+            }
+        }
+
+        // 5. 动画清理与拖动自动滚动（帧推进交给 render 的 request_animation_frame）
         let before = self.anims.len();
         self.anims
             .retain(|_, a| a.start.elapsed().as_millis() < a.dur_ms as u128);
         if self.anims.len() != before {
             dirty = true;
         }
-        if !self.anims.is_empty() {
-            dirty = true;
+        self.hover_anims.retain(|_, a| {
+            a.start.elapsed().as_secs_f32() * 1000.0 < crate::motion::DUR_HOVER_ICON + 40.0
+        });
+        self.toggle_anims
+            .retain(|_, (t, ..)| t.elapsed().as_secs_f32() * 1000.0 < crate::motion::DUR_ENTER + 40.0);
+        if let Some((t, is_in)) = self.panel_anim {
+            let dur = if is_in {
+                crate::motion::DUR_PANEL_IN
+            } else {
+                crate::motion::DUR_PANEL_OUT
+            };
+            if t.elapsed().as_secs_f32() * 1000.0 >= dur {
+                self.panel_anim = None;
+                dirty = true;
+            }
+        }
+        if let Some(t) = self.dialog_open_at {
+            if self.dialog.is_none()
+                || t.elapsed().as_secs_f32() * 1000.0 >= crate::motion::DUR_SPRING
+            {
+                self.dialog_open_at = None;
+                dirty = true;
+            }
+        }
+        if let Some(t) = self.menu_open_at {
+            if self.menu.is_none()
+                || t.elapsed().as_secs_f32() * 1000.0 >= crate::motion::DUR_MENU
+            {
+                self.menu_open_at = None;
+                dirty = true;
+            }
+        }
+        if let Some(t) = self.settings_open_at {
+            if !self.settings_open
+                || t.elapsed().as_secs_f32() * 1000.0 >= crate::motion::DUR_PANEL_MODAL
+            {
+                self.settings_open_at = None;
+                dirty = true;
+            }
         }
         self.tick_drag_autoscroll(cx, &mut dirty);
         self.tick_fit_drag(cx, &mut dirty);
@@ -925,6 +1023,103 @@ impl TidyApp {
         }
     }
 
+    /// 计算某个条目的 hover 过渡进度（0..1，按指定时长缓动）
+    pub fn hover_value(&self, idx: usize, dur: f32) -> f32 {
+        if let Some(a) = self.hover_anims.get(&idx) {
+            let e = crate::motion::ease_enter(crate::motion::progress_ms(a.start, dur));
+            a.from + (a.to - a.from) * e
+        } else if matches!(self.hover, Some(HoverState::Item(v)) if v == idx) {
+            1.0
+        } else {
+            0.0
+        }
+    }
+
+    /// 更新 hover 状态；条目 hover 切换时记录过渡动画（卡片上移 / 图标放大 / 离场恢复）
+    pub fn update_hover(&mut self, new_hover: Option<HoverState>, cx: &mut Context<Self>) {
+        if self.hover == new_hover {
+            return;
+        }
+        let old_item = match &self.hover {
+            Some(HoverState::Item(v)) => Some(*v),
+            _ => None,
+        };
+        let new_item = match &new_hover {
+            Some(HoverState::Item(v)) => Some(*v),
+            _ => None,
+        };
+        if old_item != new_item {
+            let now = Instant::now();
+            if let Some(old) = old_item {
+                let cur = self.hover_value(old, crate::motion::DUR_HOVER_MOVE);
+                self.hover_anims.insert(
+                    old,
+                    HoverAnim {
+                        start: now,
+                        from: cur,
+                        to: 0.0,
+                    },
+                );
+            }
+            if let Some(new) = new_item {
+                let cur = self.hover_value(new, crate::motion::DUR_HOVER_MOVE);
+                self.hover_anims.insert(
+                    new,
+                    HoverAnim {
+                        start: now,
+                        from: cur,
+                        to: 1.0,
+                    },
+                );
+            }
+        }
+        self.hover = new_hover;
+        cx.notify();
+    }
+
+    /// 是否有正在播放的动效，需要 render 在结尾请求下一帧（与帧源/垂直同步对齐）
+    pub fn wants_animation_frame(&self) -> bool {
+        let active_ms = |start: Instant, dur: f32| start.elapsed().as_secs_f32() * 1000.0 < dur;
+        if let Some((t, is_in)) = self.panel_anim {
+            let dur = if is_in {
+                crate::motion::DUR_PANEL_IN
+            } else {
+                crate::motion::DUR_PANEL_OUT
+            };
+            if active_ms(t, dur) {
+                return true;
+            }
+        }
+        if self.page_out.is_some() || self.page_in.is_some() {
+            return true;
+        }
+        if !self.anims.is_empty() {
+            return true;
+        }
+        if self.view_anim.is_some() {
+            return true;
+        }
+        if let Some(t) = self.dialog_open_at {
+            if active_ms(t, crate::motion::DUR_SPRING) {
+                return true;
+            }
+        }
+        if let Some(t) = self.menu_open_at {
+            if active_ms(t, crate::motion::DUR_MENU) {
+                return true;
+            }
+        }
+        if let Some(t) = self.settings_open_at {
+            if active_ms(t, crate::motion::DUR_PANEL_MODAL) {
+                return true;
+            }
+        }
+        if !self.hover_anims.is_empty() || !self.toggle_anims.is_empty() {
+            return true;
+        }
+        false
+    }
+
     pub fn is_locked(&self) -> bool {
         self.settings_open
             || self.dialog.is_some()
@@ -946,6 +1141,9 @@ impl TidyApp {
         self.show_pending = false;
         self.visible_window = true;
         self.shown_at = Instant::now();
+        self.panel_anim = Some((Instant::now(), true));
+        self.pending_reload_at = Some(Instant::now() + Duration::from_millis(420));
+        self.hover_anims.clear();
         self.corner_armed = false;
         self.suppress_logged = false;
         self.last_activate_at = Instant::now();
@@ -967,11 +1165,10 @@ impl TidyApp {
         });
         crate::logging::info("window", "show: 面板滑入");
         self.needs_focus_root = true;
-        self.reload_all();
         cx.notify();
     }
 
-    pub fn hide_panel(&mut self, _cx: &mut Context<Self>) {
+    pub fn hide_panel(&mut self, cx: &mut Context<Self>) {
         if !self.visible_window {
             return;
         }
@@ -979,6 +1176,19 @@ impl TidyApp {
         self.show_pending = false;
         self.corner_armed = false;
         self.pending_click = None;
+        self.panel_anim = Some((Instant::now(), false));
+        self.pending_reload_at = None;
+        self.view_anim = None;
+        self.hover_anims.clear();
+        self.toggle_anims.clear();
+        self.dialog_open_at = None;
+        self.menu_open_at = None;
+        self.settings_open_at = None;
+        self.view = if self.cfg.view == "list" {
+            ViewMode::List
+        } else {
+            ViewMode::Grid
+        };
         self.category_search.clear();
         self.hk_capturing = false;
         self.hk_keys.clear();
@@ -1008,6 +1218,7 @@ impl TidyApp {
             }
         });
         crate::logging::info("window", "hide: 面板滑出");
+        cx.notify();
     }
 
     /// 刷新自定义背景图的渲染路径（毛玻璃/磨砂强度变化时重建缓存）
