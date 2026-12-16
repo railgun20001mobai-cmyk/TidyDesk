@@ -749,15 +749,14 @@ impl TidyApp {
                 ));
             }
         }
-        // 分类翻页：退场 110ms 加速向左/右 -44px 淡出；进场 190ms 减速从 +52px 滑入
-        let (page_opacity, dx) = if let Some((t, _)) = &self.page_out {
-            let p = crate::motion::progress_ms(*t, crate::motion::DUR_PAGE_OUT);
-            let e = crate::motion::ease_exit(p);
-            (1.0 - e, -self.page_out_dir * 44.0 * layout.z * e)
-        } else if let Some((t, d)) = &self.page_in {
-            let p = crate::motion::progress_ms(*t, crate::motion::DUR_PAGE_IN);
+        // 分类/目录切换：内容即时切换，190ms 减速淡入并从起始偏移滑回（连续滚轮时从当前状态接续）
+        let (page_opacity, dx) = if let Some(a) = &self.page_in {
+            let p = crate::motion::progress_ms(a.start, crate::motion::DUR_PAGE_IN);
             let e = crate::motion::ease_enter(p);
-            (e, *d * 52.0 * layout.z * (1.0 - e))
+            (
+                a.from_alpha + (1.0 - a.from_alpha) * e,
+                a.from_dx * layout.z * (1.0 - e),
+            )
         } else {
             (1.0, 0.0)
         };

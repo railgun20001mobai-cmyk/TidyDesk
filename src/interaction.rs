@@ -715,9 +715,12 @@ impl TidyApp {
             names.extend(self.categories.iter().map(|(n, _)| n.clone()));
             let cur = names.iter().position(|n| n == &self.current_class).unwrap_or(0) as i32;
             let step = if down > 0.0 { 1 } else if down < 0.0 { -1 } else { 0 };
-            let next = (cur + step).clamp(0, names.len() as i32 - 1) as usize;
-            if next != cur as usize {
-                self.set_class(names[next].clone(), cx);
+            // 循环切换：最底部继续往下回到最上面（全部），最上面继续往上跳到最底部
+            if step != 0 && !names.is_empty() {
+                let next = (cur + step).rem_euclid(names.len() as i32) as usize;
+                if next != cur as usize {
+                    self.set_class_dir(names[next].clone(), Some(step as f32), cx);
+                }
             }
             return;
         }

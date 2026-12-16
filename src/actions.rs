@@ -365,27 +365,39 @@ impl TidyApp {
     }
 
     pub fn set_class(&mut self, name: String, cx: &mut Context<Self>) {
+        self.set_class_dir(name, None, cx);
+    }
+
+    /// 切换分类：内容立即生效（跟手）；若上一段进场动效未播完，则从当前透明度/位移接续，
+    /// 避免重置为 0 导致快速来回滚动时闪烁抽搐。`dir_hint` 用于滚轮循环切换时保持方向。
+    pub fn set_class_dir(&mut self, name: String, dir_hint: Option<f32>, cx: &mut Context<Self>) {
         self.menu = None;
-        let mut names: Vec<String> = vec!["全部".into()];
-        names.extend(self.categories.iter().map(|(n, _)| n.clone()));
-        // 以“最终目标分类”为基准累计滚轮/点击步进；动画进行中只更新目标与方向，
-        // 不重置当前阶段计时与退场位移方向，避免快速来回滚动时画面抽搐。
-        let base = self
-            .pending_page_class
-            .clone()
-            .unwrap_or_else(|| self.current_class.clone());
-        if name == base {
+        if self.current_class == name {
             return;
         }
-        let base_i = names.iter().position(|n| n == &base).unwrap_or(0);
+        let mut names: Vec<String> = vec!["全部".into()];
+        names.extend(self.categories.iter().map(|(n, _)| n.clone()));
+        let cur_i = names.iter().position(|n| n == &self.current_class).unwrap_or(0);
         let tgt_i = names.iter().position(|n| n == &name).unwrap_or(0);
-        let dir = if tgt_i >= base_i { 1.0 } else { -1.0 };
-        self.page_dir = dir;
-        self.pending_page_class = Some(name.clone());
-        if self.page_out.is_none() && self.page_in.is_none() {
-            self.page_out_dir = dir;
-            self.page_out = Some((Instant::now(), name));
-        }
+        let dir = dir_hint.unwrap_or(if tgt_i >= cur_i { 1.0 } else { -1.0 });
+        let (from_alpha, from_dx) = if let Some(a) = &self.page_in {
+            let e = crate::motion::ease_enter(crate::motion::progress_ms(
+                a.start,
+                crate::motion::DUR_PAGE_IN,
+            ));
+            (a.from_alpha + (1.0 - a.from_alpha) * e, a.from_dx * (1.0 - e))
+        } else {
+            (0.0, dir * 52.0)
+        };
+        self.current_class = name;
+        self.selected.clear();
+        self.scroll_y = 0.0;
+        self.recompute_visible();
+        self.page_in = Some(PageAnim {
+            start: Instant::now(),
+            from_alpha,
+            from_dx,
+        });
         cx.notify();
     }
 
@@ -398,7 +410,11 @@ impl TidyApp {
         self.search_query.clear();
         self.search_input.update(cx, |i, cx| i.set_text_silent("", cx));
         self.reload_items();
-        self.page_in = Some((Instant::now(), 1.0));
+        self.page_in = Some(PageAnim {
+            start: Instant::now(),
+            from_alpha: 0.0,
+            from_dx: 52.0,
+        });
         cx.notify();
     }
 
@@ -413,7 +429,11 @@ impl TidyApp {
         self.scroll_y = 0.0;
         self.menu = None;
         self.reload_items();
-        self.page_in = Some((Instant::now(), -1.0));
+        self.page_in = Some(PageAnim {
+            start: Instant::now(),
+            from_alpha: 0.0,
+            from_dx: -52.0,
+        });
         cx.notify();
     }
 

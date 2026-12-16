@@ -324,6 +324,15 @@ pub struct ViewAnim {
     pub from_alpha: f32,
 }
 
+/// 分类/目录切换进场动效：从 (from_alpha, from_dx) 过渡到 (1, 0)
+#[derive(Clone, Debug)]
+pub struct PageAnim {
+    pub start: Instant,
+    pub from_alpha: f32,
+    /// 起始水平偏移（单位：z，乘 layout.z 后为像素）
+    pub from_dx: f32,
+}
+
 /// 主内容区滚动条拖拽状态
 #[derive(Clone, Debug)]
 pub struct ScrollDrag {
@@ -390,12 +399,8 @@ pub struct TidyApp {
     pub settings_open: bool,
     pub settings_scroll: f32,
     pub anims: HashMap<String, FlipAnim>,
-    pub page_out: Option<(Instant, String)>,
-    pub page_in: Option<(Instant, f32)>,
-    pub page_dir: f32,
-    /// 当前退场阶段锁定的滑动方向（动画期间改目标分类时不翻转正在播放的退场位移）
-    pub page_out_dir: f32,
-    pub pending_page_class: Option<String>,
+    /// 分类/目录切换进场动效（内容立即切换，连续滚轮时从当前透明度与位移平滑接续）
+    pub page_in: Option<PageAnim>,
     pub clock: String,
     pub clock_sec: u64,
     pub view_w: f32,
@@ -732,11 +737,7 @@ impl TidyApp {
             settings_open: false,
             settings_scroll: 0.0,
             anims: HashMap::new(),
-            page_out: None,
             page_in: None,
-            page_dir: 1.0,
-            page_out_dir: 1.0,
-            pending_page_class: None,
             clock: win32::clock_full_str(),
             clock_sec: 0,
             view_w: 1000.0,
@@ -870,35 +871,10 @@ impl TidyApp {
         // 3. 热区与自动收起
         self.tick_hotzone(cx, &mut dirty);
 
-        // 4. 分类翻页两段式动画（动画期间的新目标先缓冲在 pending_page_class，不打断当前阶段）
-        if let Some((t, _)) = &self.page_out {
-            if t.elapsed().as_secs_f32() * 1000.0 >= crate::motion::DUR_PAGE_OUT {
-                if let Some(name) = self.pending_page_class.take() {
-                    if name != self.current_class {
-                        self.current_class = name;
-                        self.selected.clear();
-                        self.scroll_y = 0.0;
-                        self.recompute_visible();
-                    }
-                }
-                let dir = self.page_dir;
-                self.page_in = Some((Instant::now(), dir));
-                self.page_out = None;
-                dirty = true;
-            }
-        }
-        if let Some((t, _)) = &self.page_in {
-            if t.elapsed().as_secs_f32() * 1000.0 >= crate::motion::DUR_PAGE_IN {
+        // 4. 分类/目录切换进场动效计时（内容已即时切换，动画只负责淡入与归位）
+        if let Some(a) = &self.page_in {
+            if a.start.elapsed().as_secs_f32() * 1000.0 >= crate::motion::DUR_PAGE_IN {
                 self.page_in = None;
-                // 进场期间又有新的目标分类：本段结束后立即续接下一段退场
-                if let Some(p) = self.pending_page_class.clone() {
-                    if p != self.current_class {
-                        self.page_out_dir = self.page_dir;
-                        self.page_out = Some((Instant::now(), p));
-                    } else {
-                        self.pending_page_class = None;
-                    }
-                }
                 dirty = true;
             }
         }
@@ -1129,7 +1105,7 @@ impl TidyApp {
                 return true;
             }
         }
-        if self.page_out.is_some() || self.page_in.is_some() {
+        if self.page_in.is_some() {
             return true;
         }
         if !self.anims.is_empty() {
@@ -1218,10 +1194,7 @@ impl TidyApp {
         self.panel_anim = Some((Instant::now(), false));
         self.pending_reload_at = None;
         self.view_anim = None;
-        self.page_out = None;
         self.page_in = None;
-        self.pending_page_class = None;
-        self.page_out_dir = 1.0;
         self.scroll_drag = None;
         self.hover_anims.clear();
         self.toggle_anims.clear();
