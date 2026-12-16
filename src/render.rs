@@ -48,6 +48,27 @@ pub fn fa_glyph(code: u32) -> String {
     char::from_u32(code).unwrap_or('\u{25a1}').to_string()
 }
 
+/// 星标图标：圆角描边星（未标星）/ 圆角实心星（标星），SVG 矢量按主题着色
+fn star_icon(size: f32, starred: bool, pal: &Palette) -> AnyElement {
+    let color = if starred {
+        hs(0xf0b030)
+    } else if pal.dark {
+        hsla(0xffffff, 0.60)
+    } else {
+        hsla(0x000000, 0.45)
+    };
+    svg()
+        .path(if starred {
+            "imgs/star-filled.svg"
+        } else {
+            "imgs/star-outline.svg"
+        })
+        .w(px(size))
+        .h(px(size))
+        .text_color(color)
+        .into_any_element()
+}
+
 /// 生成一个 FontAwesome 图标元素（宽度固定为 size，避免菜单项图标列错位）
 pub fn fa_icon(code: u32, size: f32, color: Hsla) -> Div {
     div()
@@ -200,13 +221,6 @@ impl TidyApp {
         // 星标：标星的常显，未标星的悬停显示（对应原版 .file-cl 行为）
         if item.starred || hovered {
             let star_size = pos_rect.w * 0.10;
-            let star_file = if item.starred {
-                "imgs/cl-active.png"
-            } else if pal.dark {
-                "imgs/cl_w.png"
-            } else {
-                "imgs/cl.png"
-            };
             card = card.child(
                 div()
                     .absolute()
@@ -214,7 +228,7 @@ impl TidyApp {
                     .top(px(10.0 * z))
                     .w(px(star_size))
                     .h(px(star_size))
-                    .child(icon_img(star_file, star_size)),
+                    .child(star_icon(star_size, item.starred, pal)),
             );
         }
         card = card.child(
@@ -309,20 +323,16 @@ impl TidyApp {
         // 应用组行（原版不渲染星标，图标区域留空）
         if !item.is_group {
             let star_w = ((pos_rect.w / z - 44.0).max(0.0) * 0.011 * z).max(8.0 * z);
-            let star_file = if item.starred {
-                "imgs/cl-active.png"
-            } else if pal.dark {
-                "imgs/cl_w.png"
-            } else {
-                "imgs/cl.png"
-            };
             row = row.child(
                 div()
                     .w(px(star_w))
                     .h(px(star_w))
                     .mr(px(10.0 * z))
                     .flex_none()
-                    .child(icon_img(star_file, star_w)),
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(star_icon(star_w, item.starred, pal)),
             );
         }
         let icon_mr = if item.is_group { 12.0 * z } else { 16.0 * z };

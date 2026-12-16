@@ -45,6 +45,8 @@ const ASSETS: &[(&str, &[u8])] = &[
     asset!("imgs/cl-active.png"),
     asset!("imgs/cl.png"),
     asset!("imgs/cl_w.png"),
+    asset!("imgs/star-outline.svg"),
+    asset!("imgs/star-filled.svg"),
     asset!("imgs/group.png"),
     asset!("theme_previews/light.png"),
     asset!("theme_previews/dark.png"),
