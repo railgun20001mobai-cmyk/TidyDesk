@@ -1990,13 +1990,15 @@ impl Render for TidyApp {
             children.push(menu);
         }
 
+        // 原版界面字体：默认/浅色/深色/自定义主题为 MiSans Semibold，3Z 主题为 zzz 字体（SDK_SC_Web）
+        let ui_font = if pal.zzz { "SDK_SC_Web" } else { "MiSans" };
         let root = div()
             .id("tidydesk-root")
             .relative()
             .size_full()
             .rounded(px(10.0))
             .overflow_hidden()
-            .font_family("Microsoft YaHei")
+            .font_family(ui_font)
             .text_color(pal.text);
         let root = if bg_normal {
             if has_custom_bg || zzz_bg {
