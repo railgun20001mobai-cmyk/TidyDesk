@@ -478,6 +478,12 @@ pub struct TidyApp {
     pub corner_enter_at: Option<Instant>,
     pub last_activate_at: Instant,
     pub suppress_logged: bool,
+    /// 鼠标离开面板+宽松热区的起始时刻（短暂宽限，避免边缘抖动造成误收/抽搐）
+    pub left_panel_at: Option<Instant>,
+    /// 展开后是否还没取得前台焦点（鼠标进入面板时限流做温和补抢焦点，避免反复弹收）
+    pub needs_activation: bool,
+    /// 本次展开后鼠标是否进入过面板/热区（避免热键呼出时鼠标在别处也被当成“离开”立刻收起）
+    pub engaged_in_panel: bool,
     pub clipboard_paths: Vec<String>,
     pub needs_focus_dialog: bool,
     pub needs_focus_root: bool,
@@ -844,6 +850,9 @@ impl TidyApp {
             corner_enter_at: None,
             last_activate_at: Instant::now(),
             suppress_logged: false,
+            left_panel_at: None,
+            needs_activation: false,
+            engaged_in_panel: false,
             clipboard_paths: Vec::new(),
             needs_focus_dialog: false,
             needs_focus_root: false,
@@ -1169,6 +1178,8 @@ impl TidyApp {
                 return;
             }
             if self.is_locked() {
+                // 设置/对话框/菜单/拖拽等锁定期内不自动收起；解除锁定后重新计时
+                self.left_panel_at = None;
                 return;
             }
             let (tx, ty, tw, th) = target_rect(&cfg);
@@ -1176,20 +1187,59 @@ impl TidyApp {
             let in_panel = px >= tx - m && px <= tx + tw as i32 + m && py >= ty - m && py <= ty + th as i32 + m;
             let (hx1, hy1, hx2, hy2) = generous_hot_zone(&cfg);
             let in_hot = px >= hx1 && px <= hx2 && py >= hy1 && py <= hy2;
+            let outside = !(in_panel || in_hot);
+            if !outside {
+                // 刚展开的 500ms 防误收期内鼠标已在面板/热区也算“进入过”，避免角落呼出后马上移开不收起
+                self.engaged_in_panel = true;
+            }
+
+            // 原版焦点补偿：呼出时未抢到前台焦点时，鼠标进入面板后限流做温和补抢
+            // （250ms 间隔、最多补 2.5s），避免抢不到焦点导致“弹出→失焦收起→热区再触发”的反复抽搐。
+            if self.needs_activation {
+                let since = self.shown_at.elapsed().as_millis();
+                if win32::is_self_foreground(win32::PANEL_TITLE) {
+                    self.needs_activation = false;
+                } else if since > 2500 {
+                    self.needs_activation = false;
+                } else if in_panel && self.last_activate_at.elapsed().as_millis() >= 250 {
+                    self.last_activate_at = Instant::now();
+                    if let Some(hwnd) = self.hwnd() {
+                        crate::logging::debug("window", "show: 鼠标进入面板，温和补抢焦点");
+                        win32::force_foreground(hwnd, true);
+                    }
+                }
+            }
+
             if self.shown_at.elapsed().as_millis() < 500 {
                 return;
             }
+            if outside && (cfg.out_cf_type == "1" || self.engaged_in_panel) {
+                // 离开面板/宽松热区后给一点宽限，避免光标擦边抖动时立刻误收（反复抽搐）；
+                // 模式 2 下若本次是热键/托盘从远处呼出、鼠标从未进入过面板，则不因“本来就在外面”收起
+                self.left_panel_at.get_or_insert_with(Instant::now);
+            } else {
+                self.left_panel_at = None;
+            }
+            const HIDE_LEAVE_GRACE_MS: u128 = 100;
+            let left_long_enough = self
+                .left_panel_at
+                .map(|t| t.elapsed().as_millis() >= HIDE_LEAVE_GRACE_MS)
+                .unwrap_or(false);
             let lost_focus = !win32::is_self_foreground(win32::PANEL_TITLE);
             let should_hide = if cfg.out_cf_type == "1" {
-                !(in_panel || in_hot)
-            } else if lost_focus && (in_panel || in_hot) {
+                // 模式 1：鼠标离开「面板 + 唤起热区」即收起
+                left_long_enough
+            } else if lost_focus && !outside {
+                // 模式 2：面板失焦但鼠标仍在面板/热区时先不收起（防焦点抢不到时反复弹收）；
+                // 鼠标真正离开面板+热区后，即使面板仍占着前台焦点也按离开收起，无需再点一下
                 if !self.suppress_logged {
                     self.suppress_logged = true;
                     crate::logging::debug("window", "hide: 失焦但鼠标仍在面板/热区，暂不收起");
                 }
                 false
             } else {
-                lost_focus
+                // 模式 2：失去前台焦点，或鼠标离开面板+宽松热区超过宽限，都自动收起
+                lost_focus || left_long_enough
             };
             if should_hide && self.press.is_none() && self.marquee.is_none() {
                 crate::logging::info(
@@ -1425,9 +1475,23 @@ impl TidyApp {
         self.hover_anims.clear();
         self.corner_armed = false;
         self.suppress_logged = false;
-        self.last_activate_at = Instant::now();
+        self.left_panel_at = None;
+        self.needs_activation = true;
         let cfg = self.cfg.clone();
         let (tx, ty, tw, th) = target_rect(&cfg);
+        // 呼出瞬间光标已在面板/宽松热区（角落触发）就视为已进入过；热键/托盘从远处呼出则不算
+        let (cpx, cpy) = win32::cursor_pos();
+        let m = 8;
+        let in_panel = cpx >= tx - m
+            && cpx <= tx + tw as i32 + m
+            && cpy >= ty - m
+            && cpy <= ty + th as i32 + m;
+        let (hx1, hy1, hx2, hy2) = generous_hot_zone(&cfg);
+        let in_hot = cpx >= hx1 && cpx <= hx2 && cpy >= hy1 && cpy <= hy2;
+        self.engaged_in_panel = in_panel || in_hot;
+        self.last_activate_at = Instant::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap_or_else(Instant::now);
         let (sx, sy) = slide_from(&cfg);
         win32::set_window_rect(hwnd, sx, sy, tw as i32, th as i32);
         win32::show_window_no_activate(hwnd);
@@ -1452,6 +1516,9 @@ impl TidyApp {
         self.visible_window = false;
         self.show_pending = false;
         self.corner_armed = false;
+        self.left_panel_at = None;
+        self.needs_activation = false;
+        self.engaged_in_panel = false;
         self.pending_click = None;
         self.panel_anim = if crate::motion::reduced_motion() {
             None
