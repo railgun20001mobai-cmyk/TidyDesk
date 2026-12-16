@@ -378,32 +378,6 @@ pub fn screen_size() -> (i32, i32) {
     unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
 }
 
-/// 系统设置中每个滚轮刻度对应的滚动行数（GPUI 的滚轮事件增量已按该值换算为行）。
-/// 默认 3；整屏滚动或读取失败时回退 3。
-pub fn wheel_scroll_lines() -> f32 {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        SystemParametersInfoW, SPI_GETWHEELSCROLLLINES, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    };
-    let mut value: u32 = 3;
-    unsafe {
-        if SystemParametersInfoW(
-            SPI_GETWHEELSCROLLLINES,
-            0,
-            Some(&mut value as *mut u32 as *mut std::ffi::c_void),
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS::default(),
-        )
-        .is_err()
-        {
-            return 3.0;
-        }
-    }
-    if value == 0 || value == u32::MAX {
-        3.0
-    } else {
-        value.min(20) as f32
-    }
-}
-
 pub fn is_hidden(path: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;

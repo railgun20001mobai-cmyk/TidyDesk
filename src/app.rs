@@ -478,10 +478,8 @@ pub struct TidyApp {
     pub settings_slider_drag: Option<SliderDrag>,
     /// 分类栏选中高亮框切换动画
     pub cat_anim: Option<CatHighlightAnim>,
-    /// 侧栏分类滚轮累计（单位：系统滚轮行数），凑够一个刻度才切换，避免一次轻滚跳过多个分类
-    pub sidebar_wheel_accum: f32,
-    /// 侧栏分类上一次因滚轮切换的时刻（短冷却，合并同一格滚轮拆出的多个事件）
-    pub sidebar_wheel_step_at: Option<Instant>,
+    /// 侧栏分类上一次滚轮事件的时刻：用于判定一次连续滚动动作，一次动作只切一个分类
+    pub sidebar_wheel_last_at: Option<Instant>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -805,8 +803,7 @@ impl TidyApp {
             scroll_drag: None,
             settings_slider_drag: None,
             cat_anim: None,
-            sidebar_wheel_accum: 0.0,
-            sidebar_wheel_step_at: None,
+            sidebar_wheel_last_at: None,
         };
 
         app.reload_all();
@@ -1245,8 +1242,7 @@ impl TidyApp {
         self.scroll_drag = None;
         self.settings_slider_drag = None;
         self.cat_anim = None;
-        self.sidebar_wheel_accum = 0.0;
-        self.sidebar_wheel_step_at = None;
+        self.sidebar_wheel_last_at = None;
         self.hover_anims.clear();
         self.toggle_anims.clear();
         self.dialog_open_at = None;

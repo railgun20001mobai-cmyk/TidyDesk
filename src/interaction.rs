@@ -749,28 +749,26 @@ impl TidyApp {
             if names.is_empty() || wheel_lines == 0.0 {
                 return;
             }
-            let cur = names.iter().position(|n| n == &self.current_class).unwrap_or(0) as i32;
             let now = Instant::now();
-            // 同一格滚轮可能被驱动拆成多个连续事件：冷却期内忽略后续事件，避免一次轻滚跳好几格
-            if let Some(t) = self.sidebar_wheel_step_at {
-                if now.duration_since(t) < std::time::Duration::from_millis(120) {
+            // 一次连续的滚动动作只切一个分类，与单次滚动幅度无关：
+            // 只要距离上一次侧栏滚轮事件不足 150ms，就仍算同一次动作，后续事件只续期不切换；
+            // 停下来超过 150ms 后再滚才算新的一次动作（高精度/惯性滚轮拆出的连续事件也会合并）。
+            if let Some(t) = self.sidebar_wheel_last_at {
+                let gap = now.duration_since(t);
+                self.sidebar_wheel_last_at = Some(now);
+                if gap < std::time::Duration::from_millis(150) {
                     return;
                 }
+            } else {
+                self.sidebar_wheel_last_at = Some(now);
             }
-            // 按系统滚轮刻度累计增量：高精度滚轮把一次轻滚拆成多个小增量事件时只累计不切换，
-            // 凑满一个刻度（默认 3 行）才切一格；单次事件无论增量多大也最多只切一格，避免一次轻滚跳档。
-            let notch = crate::win32::wheel_scroll_lines().max(1.0);
-            self.sidebar_wheel_accum += -wheel_lines;
-            if self.sidebar_wheel_accum.abs() >= notch - 1e-3 {
-                let dir = if self.sidebar_wheel_accum > 0.0 { 1.0 } else { -1.0 };
-                self.sidebar_wheel_accum = 0.0;
-                self.sidebar_wheel_step_at = Some(now);
-                // 循环切换：最底部继续往下回到最上面（全部），最上面继续往上跳到最底部
-                let n = names.len() as i32;
-                let next = (cur + dir as i32).rem_euclid(n) as usize;
-                if next != cur as usize {
-                    self.set_class_dir(names[next].clone(), Some(dir), cx);
-                }
+            let cur = names.iter().position(|n| n == &self.current_class).unwrap_or(0) as i32;
+            let dir = if wheel_lines > 0.0 { -1.0_f32 } else { 1.0_f32 };
+            // 循环切换：最底部继续往下回到最上面（全部），最上面继续往上跳到最底部
+            let n = names.len() as i32;
+            let next = (cur + dir as i32).rem_euclid(n) as usize;
+            if next != cur as usize {
+                self.set_class_dir(names[next].clone(), Some(dir), cx);
             }
             return;
         }

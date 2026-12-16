@@ -1,6 +1,6 @@
 ﻿[package]
 name = "tidydesk"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 description = "TidyDesk - 桌面图标收纳面板（Rust + GPUI 重构实验版）"
 license = "GPL-3.0"
