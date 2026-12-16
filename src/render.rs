@@ -220,7 +220,7 @@ impl TidyApp {
         card = card.child(div().mb(px(15.0 * z)).child(icon_area));
         // 星标：标星的常显，未标星的悬停显示（对应原版 .file-cl 行为）
         if item.starred || hovered {
-            let star_size = pos_rect.w * 0.10;
+            let star_size = star_icon_size(ViewMode::Grid, pos_rect, z);
             card = card.child(
                 div()
                     .absolute()
@@ -322,7 +322,7 @@ impl TidyApp {
         }
         // 应用组行（原版不渲染星标，图标区域留空）
         if !item.is_group {
-            let star_w = ((pos_rect.w / z - 44.0).max(0.0) * 0.011 * z).max(8.0 * z);
+            let star_w = star_icon_size(ViewMode::List, pos_rect, z);
             row = row.child(
                 div()
                     .w(px(star_w))

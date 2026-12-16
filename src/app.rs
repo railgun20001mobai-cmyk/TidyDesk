@@ -128,17 +128,20 @@ pub fn scrollbar_geom(layout: &Layout) -> Option<ScrollbarGeom> {
     })
 }
 
-/// 条目星标图标的可点击区域（渲染与命中测试共用，对齐原版 .file-cl / .file-list-cl）
-pub fn item_star_rect(view: ViewMode, rect: Rect, z: f32) -> Rect {
+/// 星标图标视觉尺寸：列表固定 20z；网格为卡片宽度的 12% 且不小于 18z
+pub fn star_icon_size(view: ViewMode, rect: Rect, z: f32) -> f32 {
     match view {
-        ViewMode::Grid => {
-            let s = rect.w * 0.10;
-            Rect::new(rect.x + 10.0 * z, rect.y + 10.0 * z, s, s)
-        }
-        ViewMode::List => {
-            let s = ((rect.w / z - 44.0).max(0.0) * 0.011 * z).max(8.0 * z);
-            Rect::new(rect.x + 22.0 * z, rect.y + (rect.h - s) * 0.5, s, s)
-        }
+        ViewMode::Grid => (rect.w * 0.12).max(18.0 * z),
+        ViewMode::List => 20.0 * z,
+    }
+}
+
+/// 条目星标图标的可点击区域（渲染与命中测试共用）
+pub fn item_star_rect(view: ViewMode, rect: Rect, z: f32) -> Rect {
+    let s = star_icon_size(view, rect, z);
+    match view {
+        ViewMode::Grid => Rect::new(rect.x + 10.0 * z, rect.y + 10.0 * z, s, s),
+        ViewMode::List => Rect::new(rect.x + 22.0 * z, rect.y + (rect.h - s) * 0.5, s, s),
     }
 }
 

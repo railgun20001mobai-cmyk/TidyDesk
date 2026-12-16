@@ -244,10 +244,10 @@ impl TidyApp {
                             if let Some(rect) = layout.item_rects.get(pos).copied() {
                                 let hit = item_star_rect(self.view, rect, layout.z);
                                 let padded = Rect::new(
-                                    hit.x - 3.0 * layout.z,
-                                    hit.y - 3.0 * layout.z,
-                                    hit.w + 6.0 * layout.z,
-                                    hit.h + 6.0 * layout.z,
+                                    hit.x - 5.0 * layout.z,
+                                    hit.y - 5.0 * layout.z,
+                                    hit.w + 10.0 * layout.z,
+                                    hit.h + 10.0 * layout.z,
                                 );
                                 if padded.contains(x, y) {
                                     self.set_starred(&item.file_path, !item.starred, cx);
