@@ -165,11 +165,18 @@ pub fn local_time_str() -> String {
     )
 }
 
-/// 当前本地时间：HH:MM:SS（面板时钟用）
-pub fn clock_str() -> String {
+/// 面板头部完整时间：`2026年12月16日星期三 09:21:33`（对齐 easyDesktop）
+pub fn clock_full_str() -> String {
     use windows::Win32::System::SystemInformation::GetLocalTime;
     let st = unsafe { GetLocalTime() };
-    format!("{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond)
+    let wd = ["日", "一", "二", "三", "四", "五", "六"]
+        .get(st.wDayOfWeek as usize)
+        .copied()
+        .unwrap_or("日");
+    format!(
+        "{}年{}月{}日星期{} {:02}:{:02}:{:02}",
+        st.wYear, st.wMonth, st.wDay, wd, st.wHour, st.wMinute, st.wSecond
+    )
 }
 
 pub fn file_timestamp_str() -> String {
@@ -385,16 +392,41 @@ pub fn hide_window(hwnd_raw: isize) {
     }
 }
 
+/// GPUI 创建的窗口带有不可见的系统边框：外框尺寸 ≠ 客户区尺寸。
+/// 计算客户区相对窗口外框的四边内缩量 (left, top, right, bottom)。
+fn client_insets(hwnd: HWND) -> (i32, i32, i32, i32) {
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
+    unsafe {
+        let mut wr = RECT::default();
+        let mut cr = RECT::default();
+        if GetWindowRect(hwnd, &mut wr).is_ok() && GetClientRect(hwnd, &mut cr).is_ok() {
+            let mut pt = POINT { x: 0, y: 0 };
+            let _ = ClientToScreen(hwnd, &mut pt as *mut POINT);
+            return (
+                pt.x - wr.left,
+                pt.y - wr.top,
+                wr.right - (pt.x + cr.right),
+                wr.bottom - (pt.y + cr.bottom),
+            );
+        }
+    }
+    (0, 0, 0, 0)
+}
+
 /// 仅移动窗口（不改尺寸、不激活、不改 Z 序），滑入/滑出动画每帧调用。
+/// x/y 为目标客户区左上角的屏幕物理坐标，内部换算成窗口外框坐标。
 pub fn move_window(hwnd_raw: isize, x: i32, y: i32) {
     use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER};
     if hwnd_raw > 0 {
+        let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
+        let (il, it, _, _) = client_insets(hwnd);
         unsafe {
             let _ = SetWindowPos(
-                HWND(hwnd_raw as *mut std::ffi::c_void),
+                hwnd,
                 None,
-                x,
-                y,
+                x - il,
+                y - it,
                 0,
                 0,
                 SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
@@ -403,18 +435,20 @@ pub fn move_window(hwnd_raw: isize, x: i32, y: i32) {
     }
 }
 
-/// 同时设置位置与尺寸（物理像素），不激活、不改 Z 序。
+/// 同时设置位置与尺寸（期望的客户区矩形，物理像素），不激活、不改 Z 序。
 pub fn set_window_rect(hwnd_raw: isize, x: i32, y: i32, w: i32, h: i32) {
     use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
     if hwnd_raw > 0 {
+        let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
+        let (il, it, ir, ib) = client_insets(hwnd);
         unsafe {
             let _ = SetWindowPos(
-                HWND(hwnd_raw as *mut std::ffi::c_void),
+                hwnd,
                 None,
-                x,
-                y,
-                w,
-                h,
+                x - il,
+                y - it,
+                w + il + ir,
+                h + it + ib,
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
         }

@@ -5,13 +5,62 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use crate::actions::{category_dialog_rows, dialog_ui};
+use crate::actions::{category_dialog_rows, dialog_ui, new_file_kind_label};
 use crate::app::*;
 use crate::files::{FileItem, ItemKind};
 use crate::input::TextInput;
 use crate::theme::Palette;
 
 const TRANSPARENT: Hsla = Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.0 };
+
+fn hs(hex: u32) -> Hsla {
+    rgb(hex).into()
+}
+
+fn hsla(hex: u32, alpha: f32) -> Hsla {
+    let mut c = hs(hex);
+    c.a = alpha;
+    c
+}
+
+/// 内嵌 FontAwesome 6 Solid 的 family 名（main.rs 启动时注册）
+pub const FA_FAMILY: &str = "Font Awesome 6 Free Solid";
+pub const FA_FOLDER_OPEN: u32 = 0xf07c;
+pub const FA_COPY: u32 = 0xf0c5;
+pub const FA_EDIT: u32 = 0xf044;
+pub const FA_BRUSH: u32 = 0xf1fc;
+pub const FA_OBJECT_GROUP: u32 = 0xf247;
+pub const FA_TRASH_ALT: u32 = 0xf2ed;
+pub const FA_PASTE: u32 = 0xf0ea;
+pub const FA_PLUS: u32 = 0xf067;
+pub const FA_CHEVRON_RIGHT: u32 = 0xf054;
+pub const FA_LAYER_GROUP: u32 = 0xf5fd;
+pub const FA_TIMES_CIRCLE: u32 = 0xf057;
+pub const FA_MINUS_CIRCLE: u32 = 0xf056;
+pub const FA_CLOCK: u32 = 0xf017;
+pub const FA_ARROW_UP: u32 = 0xf062;
+pub const FA_LIST: u32 = 0xf03a;
+pub const FA_TH_LARGE: u32 = 0xf009;
+pub const FA_COG: u32 = 0xf013;
+pub const FA_TIMES: u32 = 0xf00d;
+
+pub fn fa_glyph(code: u32) -> String {
+    char::from_u32(code).unwrap_or('\u{25a1}').to_string()
+}
+
+/// 生成一个 FontAwesome 图标元素（宽度固定为 size，避免菜单项图标列错位）
+pub fn fa_icon(code: u32, size: f32, color: Hsla) -> Div {
+    div()
+        .w(px(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .font_family(FA_FAMILY)
+        .text_size(px(size))
+        .line_height(px(size))
+        .text_color(color)
+        .child(fa_glyph(code))
+}
 
 fn icon_img(path: &str, size: f32) -> AnyElement {
     if path.is_empty() {
@@ -30,27 +79,42 @@ fn icon_img(path: &str, size: f32) -> AnyElement {
     }
 }
 
-fn icon_block(item: &FileItem, size: f32) -> Div {
-    if item.is_group && item.group_icons.len() >= 2 {
-        let mini = ((size - 4.0) / 2.0).max(8.0);
+fn icon_block(item: &FileItem, size: f32, pal: &Palette) -> Div {
+    if item.is_group {
+        let pad = size * (6.0 / 64.0);
+        let gap = size * (3.0 / 64.0);
+        let cell = ((size - pad * 2.0 - gap) / 2.0).max(4.0);
         let mut grid = div()
             .w(px(size))
             .h(px(size))
+            .rounded(px(size * 0.1875))
+            .p(px(pad))
             .flex()
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(3.0));
+            .gap(px(gap))
+            .bg(if pal.dark { hsla(0x323246, 0.50) } else { hsla(0xffffff, 0.70) });
         for row_i in 0..2 {
-            let mut row = div().flex().flex_row().items_center().gap(px(3.0));
+            let mut row = div().flex().flex_row().items_center().gap(px(gap));
             for col_i in 0..2 {
                 let idx = row_i * 2 + col_i;
-                let icon = item
-                    .group_icons
-                    .get(idx)
-                    .cloned()
-                    .unwrap_or_else(|| item.group_icons[0].clone());
-                row = row.child(div().w(px(mini)).h(px(mini)).flex().items_center().justify_center().child(icon_img(&icon, mini - 4.0)));
+                let cell_el = if let Some(icon) = item.group_icons.get(idx) {
+                    div()
+                        .w(px(cell))
+                        .h(px(cell))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon_img(icon, cell))
+                } else {
+                    div()
+                        .w(px(cell))
+                        .h(px(cell))
+                        .rounded(px(size * 0.0625))
+                        .bg(hsla(0xffffff, 0.05))
+                };
+                row = row.child(cell_el);
             }
             grid = grid.child(row);
         }
@@ -74,10 +138,6 @@ fn icon_block(item: &FileItem, size: f32) -> Div {
     }
 }
 
-fn dialog_overlay_style(pal: &Palette) -> Div {
-    div().absolute().left(px(0.0)).top(px(0.0)).size_full().bg(pal.overlay)
-}
-
 impl TidyApp {
     fn render_item_card(
         &self,
@@ -90,21 +150,25 @@ impl TidyApp {
         ox: f32,
         oy: f32,
         pal: &Palette,
+        z: f32,
     ) -> AnyElement {
         let lx = pos_rect.x - content_origin.0 + ox;
         let ly = pos_rect.y - content_origin.1 + oy;
+        let pad_x = 15.0 * z;
+        let pad_top = 20.0 * z;
         let mut card = div()
             .absolute()
             .left(px(lx))
             .top(px(ly))
             .w(px(pos_rect.w))
             .h(px(pos_rect.h))
-            .rounded(px(10.0))
+            .rounded(px(15.0 * z))
             .flex()
             .flex_col()
             .items_center()
-            .pt(px(8.0))
-            .border_1()
+            .pt(px(pad_top))
+            .px(px(pad_x))
+            .border(px(if selected { 2.0 } else { 1.0 }))
             .border_color(if selected {
                 pal.selected_border
             } else if hovered {
@@ -118,104 +182,81 @@ impl TidyApp {
                 pal.card_hover
             } else {
                 TRANSPARENT
-            });
+            })
+            .opacity(if hovered || selected { 1.0 } else { 0.9 });
         if hovered {
-            card = card.shadow_md();
+            card = card.shadow_lg();
         }
-        let mut icon_area = div()
+        let icon_area = div()
             .relative()
             .w(px(icon_size))
             .h(px(icon_size))
             .flex()
             .items_center()
             .justify_center()
-            .child(icon_block(item, icon_size));
-        if item.starred {
-            icon_area = icon_area.child(
+            .child(icon_block(item, icon_size, pal));
+        card = card.child(div().mb(px(15.0 * z)).child(icon_area));
+        // 星标：标星的常显，未标星的悬停显示（对应原版 .file-cl 行为）
+        if item.starred || hovered {
+            let star_size = pos_rect.w * 0.10;
+            let star_file = if item.starred {
+                "imgs/cl-active.png"
+            } else if pal.dark {
+                "imgs/cl_w.png"
+            } else {
+                "imgs/cl.png"
+            };
+            card = card.child(
                 div()
                     .absolute()
-                    .left(px(-2.0))
-                    .top(px(-4.0))
-                    .text_size(px(13.0))
-                    .text_color(pal.star)
-                    .child("★"),
+                    .left(px(10.0 * z))
+                    .top(px(10.0 * z))
+                    .w(px(star_size))
+                    .h(px(star_size))
+                    .child(icon_img(star_file, star_size)),
             );
         }
-        if selected {
-            icon_area = icon_area.child(
-                div()
-                    .absolute()
-                    .right(px(-2.0))
-                    .top(px(-2.0))
-                    .w(px(17.0))
-                    .h(px(17.0))
-                    .rounded_full()
-                    .bg(pal.accent)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(10.0))
-                    .text_color(pal.badge_text)
-                    .child("✓"),
-            );
-        } else if self.current_class != "全部" {
-            icon_area = icon_area.child(
-                div()
-                    .absolute()
-                    .right(px(-1.0))
-                    .top(px(-1.0))
-                    .w(px(15.0))
-                    .h(px(15.0))
-                    .rounded_full()
-                    .bg(pal.accent)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(9.0))
-                    .text_color(pal.badge_text)
-                    .child("●"),
-            );
-        }
+        card = card.child(
+            div()
+                .w(px((pos_rect.w - pad_x * 2.0).max(20.0)))
+                .max_h(px(34.0 * z))
+                .overflow_hidden()
+                .text_size(px(14.0 * z))
+                .line_height(px(17.0 * z))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(pal.text)
+                .text_align(TextAlign::Center)
+                .child(item.file_name.clone()),
+        );
+        card = card.child(
+            div()
+                .mt(px(5.0 * z))
+                .text_size(px(12.0 * z))
+                .line_height(px(15.0 * z))
+                .text_color(pal.text_sub)
+                .text_align(TextAlign::Center)
+                .child(item.type_label.clone()),
+        );
         if item.is_group && item.item_count > 0 {
-            icon_area = icon_area.child(
+            card = card.child(
                 div()
                     .absolute()
-                    .right(px(-4.0))
-                    .bottom(px(-4.0))
-                    .px(px(5.0))
-                    .h(px(16.0))
+                    .right(px(10.0 * z))
+                    .bottom(px(10.0 * z))
+                    .px(px(6.0 * z))
+                    .min_w(px(20.0 * z))
+                    .h(px(20.0 * z))
                     .rounded_full()
                     .bg(pal.badge_bg)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(10.0))
+                    .text_size(px(11.0 * z))
+                    .font_weight(FontWeight::BOLD)
                     .text_color(pal.badge_text)
                     .child(item.item_count.to_string()),
             );
         }
-        card = card
-            .child(icon_area)
-            .child(
-                div()
-                    .mt(px(5.0))
-                    .px(px(4.0))
-                    .max_w(px(pos_rect.w - 8.0))
-                    .text_size(px(12.0))
-                    .line_height(px(16.0))
-                    .text_color(pal.text)
-                    .whitespace_nowrap()
-                    .truncate()
-                    .child(item.file_name.clone()),
-            )
-            .child(
-                div()
-                    .text_size(px(10.0))
-                    .line_height(px(14.0))
-                    .text_color(pal.text_sub)
-                    .whitespace_nowrap()
-                    .child(item.file_type.clone()),
-            );
         card.into_any_element()
     }
 
@@ -229,9 +270,15 @@ impl TidyApp {
         hovered: bool,
         selected: bool,
         pal: &Palette,
+        z: f32,
     ) -> AnyElement {
         let lx = pos_rect.x - content_origin.0 + ox;
         let ly = pos_rect.y - content_origin.1 + oy;
+        let row_hover: Hsla = if pal.dark {
+            hsla(0xffffff, 0.05)
+        } else {
+            hsla(0x000000, 0.03)
+        };
         let mut row = div()
             .absolute()
             .left(px(lx))
@@ -241,111 +288,77 @@ impl TidyApp {
             .flex()
             .flex_row()
             .items_center()
-            .px(px(14.0))
-            .gap(px(12.0))
-            .rounded(px(8.0))
+            .px(px(22.0 * z))
             .bg(if selected {
                 pal.selected_bg
             } else if hovered {
-                pal.card_hover
+                row_hover
             } else {
                 TRANSPARENT
-            })
-            .border_b_1()
-            .border_color(pal.divider)
-            .child(
-                div()
-                    .w(px(40.0))
-                    .h(px(40.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(icon_block(item, 40.0)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(px(13.0))
-                    .text_color(pal.text)
-                    .whitespace_nowrap()
-                    .truncate()
-                    .child(item.file_name.clone()),
-            );
-        if item.starred {
-            row = row.child(div().text_size(px(13.0)).text_color(pal.star).child("★"));
+            });
+        if selected {
+            row = row
+                .border(px(2.0))
+                .border_color(pal.selected_border);
+        } else {
+            row = row.border_b_1().border_color(pal.divider);
         }
-        if self.current_class != "全部" {
+        // 应用组行（原版不渲染星标，图标区域留空）
+        if !item.is_group {
+            let star_w = ((pos_rect.w / z - 44.0).max(0.0) * 0.011 * z).max(8.0 * z);
+            let star_file = if item.starred {
+                "imgs/cl-active.png"
+            } else if pal.dark {
+                "imgs/cl_w.png"
+            } else {
+                "imgs/cl.png"
+            };
             row = row.child(
                 div()
-                    .w(px(16.0))
-                    .h(px(16.0))
-                    .rounded_full()
-                    .bg(pal.accent)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(9.0))
-                    .text_color(pal.badge_text)
-                    .child("●"),
+                    .w(px(star_w))
+                    .h(px(star_w))
+                    .mr(px(10.0 * z))
+                    .flex_none()
+                    .child(icon_img(star_file, star_w)),
             );
         }
+        let icon_mr = if item.is_group { 12.0 * z } else { 16.0 * z };
         row = row.child(
             div()
-                .w(px(74.0))
-                .text_size(px(11.0))
-                .text_color(pal.text_sub)
+                .w(px(40.0 * z))
+                .h(px(40.0 * z))
+                .mr(px(icon_mr))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon_block(item, 40.0 * z, pal)),
+        );
+        row = row.child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .text_size(px(15.5 * z))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if pal.dark { pal.text } else { hs(0x2c3e50) })
+                .whitespace_nowrap()
+                .truncate()
+                .child(item.file_name.clone()),
+        );
+        row = row.child(
+            div()
+                .w(px(160.0 * z))
+                .flex_none()
+                .text_size(px(13.0 * z))
+                .text_color(if pal.dark { pal.text_sub } else { hs(0x7f8c8d) })
                 .text_align(TextAlign::Right)
-                .child(item.file_type.clone()),
+                .child(item.type_label.clone()),
         );
         row.into_any_element()
     }
 
-    fn render_button(
-        &self,
-        rect: Rect,
-        label: &str,
-        pal: &Palette,
-        primary: bool,
-        danger: bool,
-        hovered: bool,
-    ) -> AnyElement {
-        let bg = if private_primary(primary) {
-            pal.accent
-        } else if danger {
-            pal.danger
-        } else if hovered {
-            pal.menu_hover
-        } else {
-            if pal.dark { pal.panel } else { pal.input_bg }
-        };
-        let fg = if primary || danger { pal.badge_text } else { pal.text };
-        div()
-            .absolute()
-            .left(px(rect.x))
-            .top(px(rect.y))
-            .w(px(rect.w))
-            .h(px(rect.h))
-            .rounded(px(8.0))
-            .bg(bg)
-            .border_1()
-            .border_color(if primary || danger {
-                TRANSPARENT
-            } else if hovered {
-                pal.accent
-            } else {
-                pal.panel_border
-            })
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(13.0))
-            .text_color(fg)
-            .cursor_pointer()
-            .child(label.to_string())
-            .into_any_element()
-    }
 
-    fn render_text_input_at(&self, rect: Rect, pal: &Palette, input: Entity<TextInput>) -> AnyElement {
+    fn render_text_input_at(&self, rect: Rect, pal: &Palette, input: Entity<TextInput>, z: f32) -> AnyElement {
         div()
             .absolute()
             .left(px(rect.x))
@@ -354,46 +367,43 @@ impl TidyApp {
             .h(px(rect.h))
             .flex()
             .items_center()
-            .px(px(10.0))
-            .rounded(px(8.0))
-            .bg(if pal.dark { pal.panel } else { pal.input_bg })
+            .px(px(10.0 * z))
+            .rounded(px(8.0 * z))
+            .bg(if pal.dark { pal.panel } else { pal.panel })
             .border_1()
-            .border_color(pal.panel_border)
+            .border_color(if pal.dark { pal.panel_border } else { TRANSPARENT })
             .text_color(pal.input_text)
-            .text_size(px(14.0))
+            .text_size(px(14.0 * z))
             .child(input)
             .into_any_element()
     }
 
     fn render_header(&self, layout: &Layout, pal: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let z = layout.z;
         let mut out = Vec::new();
-        // 时钟
+        // 时钟：FontAwesome 实心时钟图标 + 完整日期时间（原版 .time-display）
         out.push(
             div()
                 .absolute()
                 .left(px(layout.clock.x))
                 .top(px(layout.clock.y))
+                .w(px(layout.clock.w))
                 .h(px(layout.clock.h))
                 .flex()
                 .items_center()
-                .gap(px(7.0))
+                .gap(px(12.0 * z))
+                .child(fa_icon(FA_CLOCK, 24.0 * z, pal.accent))
                 .child(
                     div()
-                        .w(px(9.0))
-                        .h(px(9.0))
-                        .rounded_full()
-                        .bg(pal.accent),
-                )
-                .child(
-                    div()
-                        .text_size(px(15.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(pal.text)
+                        .text_size(px(16.0 * z))
+                        .font_weight(FontWeight::NORMAL)
+                        .text_color(pal.accent)
+                        .whitespace_nowrap()
                         .child(self.clock.clone()),
                 )
                 .into_any_element(),
         );
-        // 返回
+        // 返回（无底色，仅 hover 高亮）
         let back_hover = self.hover == Some(HoverState::Header("back"));
         out.push(
             div()
@@ -402,20 +412,31 @@ impl TidyApp {
                 .top(px(layout.back.y))
                 .w(px(layout.back.w))
                 .h(px(layout.back.h))
-                .rounded(px(8.0))
-                .bg(if back_hover { pal.accent_soft } else { pal.panel })
-                .border_1()
-                .border_color(if back_hover { pal.accent } else { pal.panel_border })
+                .rounded(px(8.0 * z))
+                .bg(if back_hover { pal.accent_soft } else { TRANSPARENT })
                 .flex()
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .text_size(px(15.0))
-                .text_color(if back_hover { pal.accent } else { pal.text_sub })
-                .child("←")
+                .child(fa_icon(
+                    FA_ARROW_UP,
+                    16.0 * z,
+                    if back_hover { pal.accent } else { pal.text_sub },
+                ))
                 .into_any_element(),
         );
-        // 面包屑
+        // 面包屑整条胶囊
+        out.push(
+            div()
+                .absolute()
+                .left(px(layout.crumb_box.x))
+                .top(px(layout.crumb_box.y))
+                .w(px(layout.crumb_box.w))
+                .h(px(layout.crumb_box.h))
+                .rounded(px(8.0 * z))
+                .bg(pal.panel)
+                .into_any_element(),
+        );
         for i in 0..layout.crumb_count {
             let (r, depth) = layout.crumbs[i];
             let is_last = depth + 1 == layout.crumb_count.max(1) && self.dir_stack.len() == depth;
@@ -437,10 +458,10 @@ impl TidyApp {
                     .h(px(r.h))
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .rounded(px(6.0))
-                    .text_size(px(13.0))
-                    .text_color(if is_last { pal.text } else { pal.accent })
+                    .rounded(px(4.0 * z))
+                    .px(px(6.0 * z))
+                    .text_size(px(14.0 * z))
+                    .text_color(pal.accent)
                     .whitespace_nowrap()
                     .truncate()
                     .child(label)
@@ -450,21 +471,24 @@ impl TidyApp {
                 out.push(
                     div()
                         .absolute()
-                        .left(px(r.right() + 1.0))
-                        .top(px(r.y + 6.0))
-                        .h(px(20.0))
-                        .text_size(px(12.0))
-                        .text_color(pal.text_dim)
-                        .child("/")
+                        .left(px(r.right() + 5.0 * z))
+                        .top(px(r.y + 1.0 * z))
+                        .h(px(r.h))
+                        .flex()
+                        .items_center()
+                        .text_size(px(13.0 * z))
+                        .text_color(pal.text_sub)
+                        .child("›")
                         .into_any_element(),
                 );
             }
+            let _ = is_last;
         }
         // 搜索框
-        out.push(self.render_text_input_at(layout.search, pal, self.search_input.clone()));
-        // 视图切换
+        out.push(self.render_text_input_at(layout.search, pal, self.search_input.clone(), z));
+        // 视图切换（图标表示“点下去会切到哪一面”：窗格页显示列表图标，列表页显示窗格图标）
         let view_hover = self.hover == Some(HoverState::Header("view"));
-        let view_icon = if self.view == ViewMode::Grid { "☰" } else { "▦" };
+        let view_icon = if self.view == ViewMode::Grid { FA_LIST } else { FA_TH_LARGE };
         out.push(
             div()
                 .absolute()
@@ -472,20 +496,20 @@ impl TidyApp {
                 .top(px(layout.view_btn.y))
                 .w(px(layout.view_btn.w))
                 .h(px(layout.view_btn.h))
-                .rounded(px(8.0))
-                .bg(if view_hover { pal.accent_soft } else { pal.panel })
-                .border_1()
-                .border_color(if view_hover { pal.accent } else { pal.panel_border })
+                .rounded(px(8.0 * z))
+                .bg(if view_hover { pal.accent_soft } else { TRANSPARENT })
                 .flex()
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .text_size(px(17.0))
-                .text_color(if view_hover { pal.accent } else { pal.text_sub })
-                .child(view_icon)
+                .child(fa_icon(
+                    view_icon,
+                    16.0 * z,
+                    if view_hover { pal.accent } else { hs(0x7f8c8d) },
+                ))
                 .into_any_element(),
         );
-        // 设置
+        // 设置（图标按钮，无底色）
         let set_hover = self.hover == Some(HoverState::Header("settings"));
         out.push(
             div()
@@ -494,26 +518,26 @@ impl TidyApp {
                 .top(px(layout.settings_btn.y))
                 .w(px(layout.settings_btn.w))
                 .h(px(layout.settings_btn.h))
-                .rounded(px(8.0))
-                .bg(if set_hover { pal.accent_soft } else { pal.panel })
-                .border_1()
-                .border_color(if set_hover { pal.accent } else { pal.panel_border })
+                .rounded(px(8.0 * z))
+                .bg(if set_hover { pal.accent_soft } else { TRANSPARENT })
                 .flex()
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .text_size(px(17.0))
-                .text_color(if set_hover { pal.accent } else { pal.text_sub })
-                .child("⚙")
+                .child(fa_icon(
+                    FA_COG,
+                    16.0 * z,
+                    if set_hover { pal.accent } else { hs(0x7f8c8d) },
+                ))
                 .into_any_element(),
         );
         // 分隔线
         out.push(
             div()
                 .absolute()
-                .left(px(PAD))
-                .top(px(layout.header.bottom() + 4.0))
-                .w(px((layout.w - PAD * 2.0).max(0.0)))
+                .left(px(layout.pad))
+                .top(px(layout.divider_y))
+                .w(px((layout.w - layout.pad * 2.0).max(0.0)))
                 .h(px(1.0))
                 .bg(pal.divider)
                 .into_any_element(),
@@ -523,19 +547,22 @@ impl TidyApp {
     }
 
     fn render_sidebar(&self, layout: &Layout, pal: &Palette) -> Vec<AnyElement> {
+        let z = layout.z;
         let mut out = Vec::new();
+        let class_color: Hsla = rgb(0xa9a9a9).into();
+        let active_bg: Hsla = if pal.dark {
+            pal.class_active_bg
+        } else {
+            rgb(0x000000).opacity(0.05).into()
+        };
+        let hover_bg: Hsla = if pal.dark {
+            pal.panel
+        } else {
+            rgb(0x000000).opacity(0.03).into()
+        };
         for (name, r) in &layout.category_rows {
             let active = &self.current_class == name;
             let hovered = matches!(&self.hover, Some(HoverState::Category(n)) if n == name);
-            let count = if name == "全部" {
-                self.items.len()
-            } else {
-                self.categories
-                    .iter()
-                    .find(|(n, _)| n == name)
-                    .map(|(_, c)| *c)
-                    .unwrap_or(0)
-            };
             let mut btn = div()
                 .absolute()
                 .left(px(r.x))
@@ -545,28 +572,42 @@ impl TidyApp {
                 .flex()
                 .flex_row()
                 .items_center()
-                .justify_between()
-                .px(px(10.0))
-                .rounded(px(8.0))
+                .px(px(12.0 * z))
+                .rounded(px(9.0 * z))
                 .cursor_pointer()
                 .bg(if active {
-                    pal.class_active_bg
+                    active_bg
                 } else if hovered {
-                    pal.panel
+                    hover_bg
                 } else {
                     TRANSPARENT
                 })
-                .text_size(px(13.0))
+                .text_size(px(15.0 * z))
+                .font_weight(if active {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::NORMAL
+                })
                 .text_color(if active {
                     pal.class_active
                 } else if hovered {
                     pal.text
                 } else {
-                    pal.text_sub
+                    class_color
                 });
-            btn = btn
-                .child(div().truncate().child(name.clone()))
-                .child(div().text_size(px(10.0)).text_color(pal.text_dim).child(count.to_string()));
+            if active {
+                btn = btn.child(
+                    div()
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(9.0 * z))
+                        .w(px(3.0 * z))
+                        .h(px(r.h - 18.0 * z))
+                        .rounded(px(2.0 * z))
+                        .bg(pal.class_active),
+                );
+            }
+            btn = btn.child(div().whitespace_nowrap().truncate().child(name.clone()));
             out.push(btn.into_any_element());
         }
         let add_hover = self.hover == Some(HoverState::Header("add_cat"));
@@ -577,17 +618,29 @@ impl TidyApp {
                 .top(px(layout.add_cat.y))
                 .w(px(layout.add_cat.w))
                 .h(px(layout.add_cat.h))
-                .rounded(px(8.0))
+                .rounded(px(9.0 * z))
                 .bg(if add_hover { pal.accent_soft } else { TRANSPARENT })
                 .border_1()
-                .border_color(if add_hover { pal.accent } else { pal.panel_border })
+                .border_dashed()
+                .border_color(if add_hover { pal.accent } else { class_color })
                 .flex()
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .text_size(px(12.0))
-                .text_color(if add_hover { pal.accent } else { pal.text_sub })
+                .text_size(px(15.0 * z))
+                .text_color(if add_hover { pal.accent } else { class_color })
                 .child("+ 新建分类")
+                .into_any_element(),
+        );
+        // 分类栏右侧分隔线
+        out.push(
+            div()
+                .absolute()
+                .left(px(layout.sidebar.right()))
+                .top(px(layout.sidebar.y))
+                .w(px(1.0))
+                .h(px(layout.sidebar.h))
+                .bg(if pal.dark { pal.divider } else { rgb(0x000000).opacity(0.06).into() })
                 .into_any_element(),
         );
         out
@@ -611,7 +664,7 @@ impl TidyApp {
                     .w(px(layout.content.w))
                     .flex()
                     .justify_center()
-                    .text_size(px(14.0))
+                    .text_size(px(14.0 * layout.z))
                     .text_color(pal.text_dim)
                     .child(msg)
                     .into_any_element(),
@@ -656,9 +709,10 @@ impl TidyApp {
                     ox,
                     oy,
                     pal,
+                    layout.z,
                 ));
             } else {
-                children.push(self.render_item_row(item, *r, origin, ox, oy, hovered, selected, pal));
+                children.push(self.render_item_row(item, *r, origin, ox, oy, hovered, selected, pal, layout.z));
             }
         }
         let (opacity, dx) = if let Some((t, _)) = &self.page_out {
@@ -671,16 +725,20 @@ impl TidyApp {
         } else {
             (1.0, 0.0)
         };
-        div()
+        let mut container = div()
             .absolute()
             .left(px(layout.content.x + dx))
             .top(px(layout.content.y))
             .w(px(layout.content.w))
             .h(px(layout.content.h))
             .overflow_hidden()
-            .opacity(opacity)
-            .children(children)
-            .into_any_element()
+            .opacity(opacity);
+        if self.view == ViewMode::List {
+            container = container
+                .rounded(px(12.0 * layout.z))
+                .bg(pal.panel);
+        }
+        container.children(children).into_any_element()
     }
 
     fn render_scrollbar(&self, layout: &Layout, pal: &Palette) -> Option<AnyElement> {
@@ -695,14 +753,15 @@ impl TidyApp {
             0.0
         };
         let y = layout.content.y + ratio * (track_h - thumb_h);
+        let sb_w = (6.0 * layout.z).max(3.0);
         Some(
             div()
                 .absolute()
-                .left(px(layout.content.right() - 3.0))
+                .left(px(layout.content.right() - sb_w))
                 .top(px(y))
-                .w(px(4.0))
+                .w(px(sb_w))
                 .h(px(thumb_h))
-                .rounded_full()
+                .rounded(px(3.0 * layout.z))
                 .bg(pal.scrollbar)
                 .into_any_element(),
         )
@@ -734,7 +793,7 @@ impl TidyApp {
             .flex()
             .items_center()
             .justify_center()
-            .child(icon_block(first, size - 12.0));
+            .child(icon_block(first, size - 12.0, pal));
         if count > 1 {
             ghost = ghost.child(
                 div()
@@ -778,355 +837,195 @@ impl TidyApp {
         )
     }
 
-    fn render_menu(&self, _layout: &Layout, pal: &Palette) -> Option<AnyElement> {
-        let menu = self.menu.as_ref()?;
-        let mr = menu.menu_rect;
-        let mut items = Vec::new();
-        for (i, item) in menu.items.iter().enumerate() {
-            let hovered = self.hover == Some(HoverState::Menu(i));
-            let fg = if item.disabled {
-                pal.text_dim
-            } else if item.danger {
-                pal.danger
-            } else {
-                pal.text
-            };
+    fn render_menu_panel(
+        &self,
+        items: &[MenuItemDef],
+        rect: Rect,
+        pal: &Palette,
+        z: f32,
+        hover_idx: Option<usize>,
+        sub: bool,
+    ) -> AnyElement {
+        let row_h = menu_row_h(z);
+        let mut rows = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            let hovered = hover_idx == Some(i);
+            let no_icon = item.disabled && item.label.starts_with("暂无组");
+            let (icon_code, icon_color, text_color) = menu_item_style(item, pal);
             let mut row = div()
-                .relative()
                 .w_full()
-                .h(px(32.0))
+                .h(px(row_h))
                 .flex()
+                .flex_row()
                 .items_center()
-                .px(px(12.0))
-                .rounded(px(6.0))
+                .px(px(20.0 * z))
                 .bg(if hovered && !item.disabled { pal.menu_hover } else { TRANSPARENT })
-                .text_size(px(13.0))
-                .text_color(fg)
-                .child(item.label.clone());
-            if item.separator_before {
-                row = row.child(
-                    div()
-                        .absolute()
-                        .left(px(8.0))
-                        .right(px(8.0))
-                        .top(px(-1.0))
-                        .h(px(1.0))
-                        .bg(pal.divider),
-                );
-            }
-            items.push(row.into_any_element());
-        }
-        Some(
-            div()
-                .absolute()
-                .left(px(mr.x))
-                .top(px(mr.y))
-                .w(px(mr.w))
-                .h(px(mr.h))
-                .py(px(5.0))
-                .px(px(4.0))
-                .rounded(px(10.0))
-                .bg(pal.menu_bg)
-                .border_1()
-                .border_color(pal.menu_border)
-                .shadow_lg()
-                .flex()
-                .flex_col()
-                .children(items)
-                .into_any_element(),
-        )
-    }
-
-    fn render_settings(&self, layout: &Layout, pal: &Palette) -> Vec<AnyElement> {
-        let mut out = Vec::new();
-        let panel = layout.settings_panel;
-        out.push(dialog_overlay_style(pal).opacity(0.25).into_any_element());
-        // 面板壳
-        out.push(
-            div()
-                .absolute()
-                .left(px(panel.x))
-                .top(px(panel.y))
-                .w(px(panel.w))
-                .h(px(panel.h))
-                .rounded(px(12.0))
-                .bg(pal.dialog_bg)
-                .border_1()
-                .border_color(pal.dialog_border)
-                .shadow_lg()
-                .overflow_hidden()
-                .into_any_element(),
-        );
-        // 标题与关闭
-        out.push(
-            div()
-                .absolute()
-                .left(px(panel.x + 18.0))
-                .top(px(panel.y + 14.0))
-                .text_size(px(17.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(pal.text)
-                .child("设置")
-                .into_any_element(),
-        );
-        let close_rect = Rect::new(panel.right() - 38.0, panel.y + 12.0, 26.0, 26.0);
-        let close_hover = self.hover == Some(HoverState::Header("settings_close"));
-        out.push(
-            div()
-                .absolute()
-                .left(px(close_rect.x))
-                .top(px(close_rect.y))
-                .w(px(close_rect.w))
-                .h(px(close_rect.h))
-                .rounded(px(6.0))
-                .bg(if close_hover { pal.menu_hover } else { TRANSPARENT })
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .text_size(px(15.0))
-                .text_color(pal.text_sub)
-                .child("✕")
-                .into_any_element(),
-        );
-        // 分隔
-        out.push(
-            div()
-                .absolute()
-                .left(px(panel.x + 14.0))
-                .top(px(panel.y + 44.0))
-                .w(px(panel.w - 28.0))
-                .h(px(1.0))
-                .bg(pal.divider)
-                .into_any_element(),
-        );
-
-        let scroll = self.settings_scroll;
-        let clip_y = panel.y + 46.0;
-        let clip_h = (panel.h - 46.0).max(10.0);
-        let mut inner: Vec<AnyElement> = Vec::new();
-        for (wi, w) in layout.settings_widgets.iter().enumerate() {
-            let rect = Rect::new(w.rect.x - panel.x, w.rect.y - scroll - clip_y, w.rect.w, w.rect.h);
-            match &w.kind {
-                SettingsWidgetKind::Section(label) => {
-                    inner.push(
+                .text_size(px(16.0 * z))
+                .text_color(if item.disabled { pal.text_dim } else { text_color });
+            if !no_icon {
+                row = row
+                    .child(
                         div()
-                            .absolute()
-                            .left(px(rect.x))
-                            .top(px(rect.y + 4.0))
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pal.accent)
-                            .child(label.clone())
-                            .into_any_element(),
-                    );
-                }
-                SettingsWidgetKind::Chips { label, .. } => {
-                    inner.push(
-                        div()
-                            .absolute()
-                            .left(px(rect.x))
-                            .top(px(rect.y + 9.0))
-                            .text_size(px(12.0))
-                            .text_color(pal.text_sub)
-                            .child(label.clone())
-                            .into_any_element(),
-                    );
-                    for (chip_rect, chip_label, _action, active) in &w.chips {
-                        let cr = Rect::new(
-                            chip_rect.x - panel.x,
-                            chip_rect.y - scroll - clip_y,
-                            chip_rect.w,
-                            chip_rect.h,
-                        );
-                        let hovered = self.hover == Some(HoverState::Setting(wi));
-                        inner.push(
-                            div()
-                                .absolute()
-                                .left(px(cr.x))
-                                .top(px(cr.y))
-                                .w(px(cr.w))
-                                .h(px(cr.h))
-                                .rounded(px(6.0))
-                                .bg(if *active {
-                                    pal.accent
-                                } else if hovered {
-                                    pal.menu_hover
-                                } else {
-                                    pal.panel
-                                })
-                                .border_1()
-                                .border_color(if *active { pal.accent } else { pal.panel_border })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .text_size(px(11.0))
-                                .text_color(if *active { pal.badge_text } else { pal.text_sub })
-                                .child(chip_label.clone())
-                                .into_any_element(),
-                        );
-                    }
-                }
-                SettingsWidgetKind::Toggle { label, on, .. } => {
-                    let hovered = self.hover == Some(HoverState::Setting(wi));
-                    let mut row = div()
-                        .absolute()
-                        .left(px(rect.x))
-                        .top(px(rect.y))
-                        .w(px(rect.w))
-                        .h(px(rect.h))
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .justify_between()
-                        .px(px(8.0))
-                        .rounded(px(6.0))
-                        .bg(if hovered { pal.menu_hover } else { TRANSPARENT })
-                        .cursor_pointer()
-                        .text_size(px(12.0))
-                        .text_color(pal.text)
-                        .child(label.clone());
-                    let mut sw = div()
-                        .w(px(36.0))
-                        .h(px(20.0))
-                        .rounded_full()
-                        .bg(if *on { pal.accent } else { pal.divider })
-                        .relative();
-                    let knob_x = if *on { 18.0 } else { 2.0 };
-                    sw = sw.child(
-                        div()
-                            .absolute()
-                            .left(px(knob_x))
-                            .top(px(2.0))
-                            .w(px(16.0))
-                            .h(px(16.0))
-                            .rounded_full()
-                            .bg(rgb(0xffffff)),
-                    );
-                    row = row.child(sw);
-                    inner.push(row.into_any_element());
-                }
-                SettingsWidgetKind::InputRow { label } => {
-                    inner.push(
-                        div()
-                            .absolute()
-                            .left(px(rect.x))
-                            .top(px(rect.y + 8.0))
-                            .text_size(px(12.0))
-                            .text_color(pal.text_sub)
-                            .child(label.clone())
-                            .into_any_element(),
-                    );
-                    for (chip_rect, chip_label, _action, _active) in &w.chips {
-                        let cr = Rect::new(
-                            chip_rect.x - panel.x,
-                            chip_rect.y - scroll - clip_y,
-                            chip_rect.w,
-                            chip_rect.h,
-                        );
-                        inner.push(
-                            div()
-                                .absolute()
-                                .left(px(cr.x))
-                                .top(px(cr.y))
-                                .w(px(cr.w))
-                                .h(px(cr.h))
-                                .rounded(px(6.0))
-                                .bg(pal.accent)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .text_size(px(11.0))
-                                .text_color(pal.badge_text)
-                                .child(chip_label.clone())
-                                .into_any_element(),
-                        );
-                    }
-                    if label == "组合热键" {
-                        if let Some(ir) = self.hotkey_input_rect(layout) {
-                            let cr = Rect::new(ir.x - panel.x, ir.y - scroll - clip_y, ir.w, ir.h);
-                            inner.push(
-                                div()
-                                    .absolute()
-                                    .left(px(cr.x))
-                                    .top(px(cr.y))
-                                    .w(px(cr.w))
-                                    .h(px(cr.h))
-                                    .flex()
-                                    .items_center()
-                                    .px(px(8.0))
-                                    .rounded(px(6.0))
-                                    .bg(if pal.dark { pal.panel } else { pal.input_bg })
-                                    .border_1()
-                                    .border_color(pal.panel_border)
-                                    .text_color(pal.input_text)
-                                    .text_size(px(12.0))
-                                    .child(self.hotkey_input.clone())
-                                    .into_any_element(),
-                            );
-                        }
-                    }
-                }
-                SettingsWidgetKind::Button { label, danger, .. } => {
-                    let hovered = self.hover == Some(HoverState::Setting(wi));
-                    inner.push(
-                        div()
-                            .absolute()
-                            .left(px(rect.x))
-                            .top(px(rect.y))
-                            .w(px(rect.w))
-                            .h(px(rect.h))
-                            .rounded(px(6.0))
-                            .bg(if hovered { pal.menu_hover } else { pal.panel })
-                            .border_1()
-                            .border_color(if hovered { pal.accent } else { pal.panel_border })
+                            .w(px(20.0 * z))
+                            .flex_none()
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_size(px(12.0))
-                            .text_color(if *danger { pal.danger } else { pal.text })
-                            .child(label.clone())
-                            .into_any_element(),
-                    );
-                }
-                SettingsWidgetKind::Text(t) => {
-                    inner.push(
-                        div()
-                            .absolute()
-                            .left(px(rect.x))
-                            .top(px(rect.y))
-                            .text_size(px(11.0))
-                            .text_color(pal.text_dim)
-                            .child(t.clone())
-                            .into_any_element(),
-                    );
+                            .child(fa_icon(
+                                icon_code,
+                                16.0 * z,
+                                if item.disabled { pal.text_dim } else { icon_color },
+                            )),
+                    )
+                    .child(div().ml(px(10.0 * z)).whitespace_nowrap().child(item.label.clone()));
+            } else {
+                row = row.child(div().whitespace_nowrap().child(item.label.clone()));
+            }
+            if !item.submenu.is_empty() {
+                row = row
+                    .child(div().flex_1())
+                    .child(fa_icon(FA_CHEVRON_RIGHT, 10.0 * z, pal.accent));
+            }
+            rows.push(row.into_any_element());
+        }
+        let _ = sub;
+        div()
+            .absolute()
+            .left(px(rect.x))
+            .top(px(rect.y))
+            .w(px(rect.w))
+            .h(px(rect.h))
+            .rounded(px(8.0 * z))
+            .bg(pal.menu_bg)
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .children(rows)
+            .into_any_element()
+    }
+
+    fn render_menu(&self, layout: &Layout, pal: &Palette) -> Option<AnyElement> {
+        let menu = self.menu.as_ref()?;
+        let z = (self.cfg.scale as f32 / 100.0).clamp(0.5, 1.3);
+        let hover_main = match self.hover {
+            Some(HoverState::Menu(i)) => Some(i),
+            _ => None,
+        };
+        let hover_sub = match self.hover {
+            Some(HoverState::SubMenu(j)) => Some(j),
+            _ => None,
+        };
+        let mut wrap = div()
+            .absolute()
+            .left(px(0.0))
+            .top(px(0.0))
+            .w(px(layout.w))
+            .h(px(layout.h));
+        wrap = wrap.child(self.render_menu_panel(&menu.items, menu.menu_rect, pal, z, hover_main, false));
+        if let Some(pi) = self.submenu_parent {
+            if let Some(sr) = submenu_rect(
+                menu.menu_rect,
+                &menu.items,
+                pi,
+                self.view_w,
+                self.view_h,
+                z,
+            ) {
+                if let Some(parent) = menu.items.get(pi) {
+                    wrap = wrap.child(self.render_menu_panel(&parent.submenu, sr, pal, z, hover_sub, true));
                 }
             }
         }
-        out.push(
-            div()
-                .absolute()
-                .left(px(panel.x))
-                .top(px(clip_y))
-                .w(px(panel.w))
-                .h(px(clip_h))
-                .overflow_hidden()
-                .children(inner)
-                .into_any_element(),
-        );
-        out
+        Some(wrap.into_any_element())
+    }
+
+    fn dialog_btn_custom(
+        &self,
+        rect: Rect,
+        label: &str,
+        bg: Hsla,
+        bg_hover: Hsla,
+        fg: Hsla,
+        hovered: bool,
+        z: f32,
+    ) -> AnyElement {
+        div()
+            .absolute()
+            .left(px(rect.x))
+            .top(px(rect.y))
+            .w(px(rect.w))
+            .h(px(rect.h))
+            .rounded(px(8.0 * z))
+            .bg(if hovered { bg_hover } else { bg })
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .text_size(px(14.0 * z))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(fg)
+            .child(label.to_string())
+            .into_any_element()
+    }
+
+    fn render_dialog_input_box(
+        &self,
+        rect: Rect,
+        pal: &Palette,
+        input: Entity<TextInput>,
+        z: f32,
+        focused: bool,
+    ) -> AnyElement {
+        let bg = if pal.dark { hs(0xe1e4e6) } else { hs(0xffffff) };
+        let fg = hs(0x333333);
+        div()
+            .absolute()
+            .left(px(rect.x))
+            .top(px(rect.y))
+            .w(px(rect.w))
+            .h(px(rect.h))
+            .flex()
+            .items_center()
+            .px(px(15.0 * z))
+            .rounded(px(8.0 * z))
+            .bg(bg)
+            .border(px(1.2))
+            .border_color(if focused { hs(0x3498db) } else { hs(0xdddddd) })
+            .text_color(fg)
+            .text_size(px(16.0 * z))
+            .child(input)
+            .into_any_element()
     }
 
     fn render_dialog(&self, layout: &Layout, pal: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(dlg) = self.dialog.as_ref() else { return Vec::new() };
-        let mut out = Vec::new();
-        let ui = dialog_ui(&dlg.kind, layout.w, layout.h);
+        let z = layout.z;
+        let mut out: Vec<AnyElement> = Vec::new();
+        let ui = dialog_ui(&dlg.kind, layout.w, layout.h, z);
         let b = ui.box_rect;
-        out.push(dialog_overlay_style(pal).into_any_element());
-        // 对话框外壳
+        let is_group_view = matches!(dlg.kind, DialogKind::GroupView { .. });
+        // 遮罩：应用组视图为 rgba(0,0,0,.35)，其余为半透明黑
+        out.push(
+            div()
+                .absolute()
+                .left(px(0.0))
+                .top(px(0.0))
+                .w(px(layout.w))
+                .h(px(layout.h))
+                .bg(if is_group_view { hsla(0x000000, 0.35) } else { pal.overlay })
+                .into_any_element(),
+        );
+        let radius = match &dlg.kind {
+            DialogKind::NewCategory { .. } | DialogKind::EditCategory { .. } => 12.0 * z,
+            DialogKind::GroupView { .. } => 16.0 * z,
+            DialogKind::Rename { .. }
+            | DialogKind::GroupRename { .. }
+            | DialogKind::NewGroup
+            | DialogKind::NewFile { .. }
+            | DialogKind::DeleteFile { .. }
+            | DialogKind::ConfirmDeleteGroup { .. } => 15.0 * z,
+            DialogKind::About => 12.0 * z,
+        };
         out.push(
             div()
                 .absolute()
@@ -1134,315 +1033,445 @@ impl TidyApp {
                 .top(px(b.y))
                 .w(px(b.w))
                 .h(px(b.h))
-                .rounded(px(14.0))
+                .rounded(px(radius))
                 .bg(pal.dialog_bg)
-                .border_1()
-                .border_color(pal.dialog_border)
                 .shadow_lg()
                 .overflow_hidden()
                 .into_any_element(),
         );
-        let title_size = 16.0;
+
+        // 常用按钮配色
+        let cancel_bg = if pal.dark { hsla(0xffffff, 0.10) } else { hs(0xf0f0f0) };
+        let cancel_hover = if pal.dark { hsla(0xffffff, 0.18) } else { hs(0xe3e3e3) };
+        let cancel_fg = if pal.dark { pal.text } else { hs(0x333333) };
+        let confirm_bg = pal.accent;
+        let confirm_hover = if pal.dark { hs(0x7a90f0) } else { hs(0x2980b9) };
+        let gray_bg = hs(0xefefef);
+        let gray_hover = hs(0xe2e2e2);
+        let gray_fg = hs(0x333333);
+        let confirm_label = |hover: Option<HoverState>, label: &str| -> bool {
+            matches!(hover, Some(HoverState::DialogButton("confirm"))) && label == "确认"
+        };
+        let _ = confirm_label;
+
         match &dlg.kind {
-            DialogKind::Rename { path, .. } => {
+            DialogKind::Rename { .. }
+            | DialogKind::GroupRename { .. }
+            | DialogKind::NewGroup
+            | DialogKind::NewFile { .. } => {
+                let title = match &dlg.kind {
+                    DialogKind::Rename { .. } => "重命名文件",
+                    DialogKind::GroupRename { .. } => "重命名组",
+                    DialogKind::NewGroup => "新建组",
+                    _ => "新建文件",
+                };
                 out.push(
                     div()
                         .absolute()
-                        .left(px(b.x + 24.0))
-                        .top(px(b.y + 20.0))
-                        .text_size(px(title_size))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(pal.text)
-                        .child("重命名")
-                        .into_any_element(),
-                );
-                let cur = std::path::Path::new(path)
-                    .file_name()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                out.push(
-                    div()
-                        .absolute()
-                        .left(px(b.x + 24.0))
-                        .top(px(b.y + 50.0))
-                        .w(px(b.w - 48.0))
-                        .text_size(px(11.0))
-                        .text_color(pal.text_dim)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(format!("当前：{cur}"))
+                        .left(px(b.x + 30.0 * z))
+                        .top(px(b.y + 30.0 * z))
+                        .text_size(px(18.7 * z))
+                        .line_height(px(22.0 * z))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if pal.dark { pal.text } else { hs(0x2c3e50) })
+                        .child(title)
                         .into_any_element(),
                 );
                 if let Some(ir) = ui.input {
-                    out.push(self.render_text_input_at(ir, pal, self.dialog_input.clone()));
+                    if let DialogKind::NewFile { kind } = &dlg.kind {
+                        let bg = if pal.dark { hs(0xe1e4e6) } else { hs(0xffffff) };
+                        out.push(
+                            div()
+                                .absolute()
+                                .left(px(ir.x))
+                                .top(px(ir.y))
+                                .w(px(ir.w))
+                                .h(px(ir.h))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .px(px(15.0 * z))
+                                .rounded(px(8.0 * z))
+                                .bg(bg)
+                                .border(px(1.2))
+                                .border_color(hs(0xdddddd))
+                                .text_size(px(16.0 * z))
+                                .text_color(hs(0x333333))
+                                .cursor_pointer()
+                                .child(new_file_kind_label(*kind).to_string())
+                                .child(
+                                    div()
+                                        .text_size(px(12.0 * z))
+                                        .text_color(hs(0x666666))
+                                        .child("▾"),
+                                )
+                                .into_any_element(),
+                        );
+                    } else {
+                        out.push(self.render_dialog_input_box(ir, pal, self.dialog_input.clone(), z, true));
+                    }
                 }
                 if let Some(err) = &self.dialog_error {
                     out.push(
                         div()
                             .absolute()
-                            .left(px(b.x + 24.0))
-                            .top(px(b.y + 122.0))
-                            .text_size(px(11.0))
-                            .text_color(pal.danger)
+                            .left(px(b.x + 30.0 * z))
+                            .top(px(b.y + 122.0 * z))
+                            .text_size(px(12.0 * z))
+                            .text_color(hs(0xe53e3e))
                             .child(err.clone())
                             .into_any_element(),
                     );
                 }
-                out.push(self.render_button(ui.cancel, "取消", pal, false, false, self.hover == Some(HoverState::DialogButton("cancel"))));
-                out.push(self.render_button(ui.confirm, "确认", pal, true, false, self.hover == Some(HoverState::DialogButton("confirm"))));
-            }
-            DialogKind::GroupRename { .. } => {
-                out.push(
-                    div()
-                        .absolute()
-                        .left(px(b.x + 24.0))
-                        .top(px(b.y + 20.0))
-                        .text_size(px(title_size))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(pal.text)
-                        .child("重命名应用组")
-                        .into_any_element(),
-                );
-                out.push(
-                    div()
-                        .absolute()
-                        .left(px(b.x + 24.0))
-                        .top(px(b.y + 50.0))
-                        .text_size(px(11.0))
-                        .text_color(pal.text_dim)
-                        .child("组名会同步更新到分类里的显示名")
-                        .into_any_element(),
-                );
-                if let Some(ir) = ui.input {
-                    out.push(self.render_text_input_at(ir, pal, self.dialog_input.clone()));
-                }
-                if let Some(err) = &self.dialog_error {
-                    out.push(
-                        div()
-                            .absolute()
-                            .left(px(b.x + 24.0))
-                            .top(px(b.y + 122.0))
-                            .text_size(px(11.0))
-                            .text_color(pal.danger)
-                            .child(err.clone())
-                            .into_any_element(),
-                    );
-                }
-                out.push(self.render_button(ui.cancel, "取消", pal, false, false, self.hover == Some(HoverState::DialogButton("cancel"))));
-                out.push(self.render_button(ui.confirm, "确认", pal, true, false, self.hover == Some(HoverState::DialogButton("confirm"))));
+                out.push(self.dialog_btn_custom(
+                    ui.cancel,
+                    "取消",
+                    cancel_bg,
+                    cancel_hover,
+                    cancel_fg,
+                    self.hover == Some(HoverState::DialogButton("cancel")),
+                    z,
+                ));
+                out.push(self.dialog_btn_custom(
+                    ui.confirm,
+                    "确认",
+                    confirm_bg,
+                    confirm_hover,
+                    hs(0xffffff),
+                    self.hover == Some(HoverState::DialogButton("confirm")),
+                    z,
+                ));
             }
             DialogKind::DeleteFile { name, .. } => {
                 out.push(
                     div()
                         .absolute()
-                        .left(px(b.x + 24.0))
-                        .top(px(b.y + 20.0))
-                        .text_size(px(title_size))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(pal.danger)
+                        .left(px(b.x + 30.0 * z))
+                        .top(px(b.y + 30.0 * z))
+                        .w(px(b.w - 60.0 * z))
+                        .text_size(px(18.7 * z))
+                        .line_height(px(23.0 * z))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(hs(0xe74c3c))
+                        .text_align(TextAlign::Center)
                         .child("确认删除")
                         .into_any_element(),
                 );
                 out.push(
                     div()
                         .absolute()
-                        .left(px(b.x + 24.0))
-                        .top(px(b.y + 56.0))
-                        .w(px(b.w - 48.0))
-                        .text_size(px(13.0))
-                        .text_color(pal.text)
-                        .child(format!("确定要删除 “{name}” 吗？"))
-                        .into_any_element(),
-                );
-                out.push(
-                    div()
-                        .absolute()
-                        .left(px(b.x + 24.0))
-                        .top(px(b.y + 86.0))
-                        .w(px(b.w - 48.0))
-                        .text_size(px(11.0))
-                        .text_color(pal.text_sub)
-                        .child("彻底删除不可恢复；移到回收站后可在系统回收站找回。")
+                        .left(px(b.x + 30.0 * z))
+                        .top(px(b.y + 68.0 * z))
+                        .w(px(b.w - 60.0 * z))
+                        .text_size(px(16.0 * z))
+                        .line_height(px(23.0 * z))
+                        .text_color(if pal.dark { hs(0xcccccc) } else { hs(0x555555) })
+                        .text_align(TextAlign::Center)
+                        .child(format!(
+                            "您确定要删除文件 \"{}\" 吗？此操作不可恢复。",
+                            name
+                        ))
                         .into_any_element(),
                 );
                 if let Some(err) = &self.dialog_error {
                     out.push(
                         div()
                             .absolute()
-                            .left(px(b.x + 24.0))
-                            .top(px(b.y + 122.0))
-                            .text_size(px(11.0))
-                            .text_color(pal.danger)
+                            .left(px(b.x + 30.0 * z))
+                            .top(px(b.y + 104.0 * z))
+                            .w(px(b.w - 60.0 * z))
+                            .text_size(px(12.0 * z))
+                            .text_color(hs(0xe74c3c))
+                            .text_align(TextAlign::Center)
                             .child(err.clone())
                             .into_any_element(),
                     );
                 }
-                out.push(self.render_button(ui.cancel, "取消", pal, false, false, self.hover == Some(HoverState::DialogButton("cancel"))));
+                out.push(self.dialog_btn_custom(
+                    ui.cancel,
+                    "取消",
+                    gray_bg,
+                    gray_hover,
+                    gray_fg,
+                    self.hover == Some(HoverState::DialogButton("cancel")),
+                    z,
+                ));
+                out.push(self.dialog_btn_custom(
+                    ui.confirm,
+                    "彻底删除",
+                    gray_bg,
+                    gray_hover,
+                    gray_fg,
+                    self.hover == Some(HoverState::DialogButton("confirm")),
+                    z,
+                ));
                 if let Some(s) = ui.secondary {
-                    out.push(self.render_button(s, "移到回收站", pal, false, false, self.hover == Some(HoverState::DialogButton("secondary"))));
+                    out.push(self.dialog_btn_custom(
+                        s,
+                        "移到回收站",
+                        gray_bg,
+                        gray_hover,
+                        gray_fg,
+                        self.hover == Some(HoverState::DialogButton("secondary")),
+                        z,
+                    ));
                 }
-                out.push(self.render_button(ui.confirm, "彻底删除", pal, false, true, self.hover == Some(HoverState::DialogButton("confirm"))));
             }
             DialogKind::ConfirmDeleteGroup { name, .. } => {
+                // 左侧图标块
                 out.push(
                     div()
                         .absolute()
-                        .left(px(b.x + 24.0))
-                        .top(px(b.y + 20.0))
-                        .text_size(px(title_size))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(pal.text)
+                        .left(px(b.x + 30.0 * z))
+                        .top(px(b.y + 30.0 * z))
+                        .w(px(52.0 * z))
+                        .h(px(52.0 * z))
+                        .rounded(px(16.0 * z))
+                        .bg(if pal.dark { hsla(0xe74c3c, 0.18) } else { hs(0xfff1ef) })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(fa_icon(
+                            FA_LAYER_GROUP,
+                            22.0 * z,
+                            if pal.dark { hs(0xffb0a8) } else { hs(0xe74c3c) },
+                        ))
+                        .into_any_element(),
+                );
+                let copy_x = b.x + 30.0 * z + 52.0 * z + 16.0 * z;
+                let copy_w = (b.right() - 30.0 * z - copy_x).max(40.0);
+                out.push(
+                    div()
+                        .absolute()
+                        .left(px(copy_x))
+                        .top(px(b.y + 32.0 * z))
+                        .w(px(copy_w))
+                        .text_size(px(18.7 * z))
+                        .line_height(px(22.0 * z))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(hs(0xe74c3c))
                         .child("解散应用组")
                         .into_any_element(),
                 );
                 out.push(
                     div()
                         .absolute()
-                        .left(px(b.x + 24.0))
-                        .top(px(b.y + 56.0))
-                        .w(px(b.w - 48.0))
-                        .text_size(px(13.0))
-                        .text_color(pal.text)
-                        .child(format!("确定要解散 “{name}” 吗？"))
+                        .left(px(copy_x))
+                        .top(px(b.y + 66.0 * z))
+                        .w(px(copy_w))
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .text_size(px(16.0 * z))
+                        .line_height(px(22.0 * z))
+                        .text_color(if pal.dark { hs(0xcccccc) } else { hs(0x555555) })
+                        .child("确定要解散应用组“")
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BOLD)
+                                .child(if name.is_empty() { "未命名应用组".to_string() } else { name.clone() }),
+                        )
+                        .child("”吗？")
                         .into_any_element(),
                 );
                 out.push(
                     div()
                         .absolute()
-                        .left(px(b.x + 24.0))
-                        .top(px(b.y + 86.0))
-                        .w(px(b.w - 48.0))
-                        .text_size(px(11.0))
-                        .text_color(pal.text_sub)
+                        .left(px(b.x + 30.0 * z))
+                        .top(px(b.y + 106.0 * z))
+                        .w(px(b.w - 60.0 * z))
+                        .h(px(52.0 * z))
+                        .rounded(px(12.0 * z))
+                        .bg(if pal.dark { hsla(0xffffff, 0.06) } else { hs(0xf7f9fc) })
+                        .border_1()
+                        .border_color(if pal.dark { hsla(0xffffff, 0.10) } else { hs(0xe6ebf2) })
+                        .flex()
+                        .items_center()
+                        .px(px(16.0 * z))
+                        .text_size(px(14.0 * z))
+                        .text_color(if pal.dark { hs(0xd6dde5) } else { hs(0x58677a) })
                         .child("组内文件不会被删除，会自动回到主视图。")
                         .into_any_element(),
                 );
-                out.push(self.render_button(ui.cancel, "取消", pal, false, false, self.hover == Some(HoverState::DialogButton("cancel"))));
-                out.push(self.render_button(ui.confirm, "解散组", pal, false, true, self.hover == Some(HoverState::DialogButton("confirm"))));
+                out.push(self.dialog_btn_custom(
+                    ui.cancel,
+                    "取消",
+                    gray_bg,
+                    gray_hover,
+                    gray_fg,
+                    self.hover == Some(HoverState::DialogButton("cancel")),
+                    z,
+                ));
+                out.push(self.dialog_btn_custom(
+                    ui.confirm,
+                    "解散组",
+                    gray_bg,
+                    gray_hover,
+                    gray_fg,
+                    self.hover == Some(HoverState::DialogButton("confirm")),
+                    z,
+                ));
             }
-            DialogKind::ConfirmDeleteCategory { name } => {
-                out.push(
-                    div()
-                        .absolute()
-                        .left(px(b.x + 24.0))
-                        .top(px(b.y + 20.0))
-                        .text_size(px(title_size))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(pal.text)
-                        .child("删除分类")
-                        .into_any_element(),
-                );
-                out.push(
-                    div()
-                        .absolute()
-                        .left(px(b.x + 24.0))
-                        .top(px(b.y + 56.0))
-                        .w(px(b.w - 48.0))
-                        .text_size(px(13.0))
-                        .text_color(pal.text)
-                        .child(format!("确定要删除分类 “{name}” 吗？"))
-                        .into_any_element(),
-                );
-                out.push(
-                    div()
-                        .absolute()
-                        .left(px(b.x + 24.0))
-                        .top(px(b.y + 86.0))
-                        .w(px(b.w - 48.0))
-                        .text_size(px(11.0))
-                        .text_color(pal.text_sub)
-                        .child("只会删除这个分类集合，不会删除任何文件。")
-                        .into_any_element(),
-                );
-                out.push(self.render_button(ui.cancel, "取消", pal, false, false, self.hover == Some(HoverState::DialogButton("cancel"))));
-                out.push(self.render_button(ui.confirm, "删除", pal, false, true, self.hover == Some(HoverState::DialogButton("confirm"))));
-            }
-            DialogKind::NewCategory { selected, scroll } | DialogKind::EditCategory { selected, scroll, .. } => {
+            DialogKind::NewCategory { selected, scroll }
+            | DialogKind::EditCategory { selected, scroll, .. } => {
                 let is_edit = matches!(dlg.kind, DialogKind::EditCategory { .. });
+                let border_col = if pal.dark { pal.panel_border } else { hs(0xe2e8f0) };
+                // 标题 + 搜索框
                 out.push(
                     div()
                         .absolute()
-                        .left(px(b.x + 24.0))
-                        .top(px(b.y + 18.0))
-                        .text_size(px(title_size))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .left(px(b.x + 20.0 * z))
+                        .top(px(b.y + 15.0 * z))
+                        .h(px(30.0 * z))
+                        .flex()
+                        .items_center()
+                        .text_size(px(18.0 * z))
+                        .font_weight(FontWeight::BOLD)
                         .text_color(pal.text)
-                        .child(if is_edit { "编辑分类" } else { "新建分类" })
+                        .child("分类设置")
                         .into_any_element(),
                 );
+                let search_w = 168.0 * z;
                 out.push(
                     div()
                         .absolute()
-                        .left(px(b.x + 24.0))
-                        .top(px(b.y + 54.0))
-                        .text_size(px(11.0))
+                        .left(px(b.right() - 20.0 * z - search_w))
+                        .top(px(b.y + 15.0 * z))
+                        .w(px(search_w))
+                        .h(px(30.0 * z))
+                        .rounded(px(8.0 * z))
+                        .bg(if pal.dark { pal.panel } else { hsla(0xffffff, 0.70) })
+                        .border_1()
+                        .border_color(if pal.dark { pal.panel_border } else { TRANSPARENT })
+                        .flex()
+                        .items_center()
+                        .px(px(12.0 * z))
+                        .text_size(px(14.0 * z))
                         .text_color(pal.text_sub)
-                        .child("分类名称")
+                        .child("搜索...")
                         .into_any_element(),
                 );
+                // 分类名输入框
                 if let Some(ir) = ui.input {
-                    out.push(self.render_text_input_at(ir, pal, self.dialog_input.clone()));
+                    let bg = if pal.dark { hs(0xe1e4e6) } else { hs(0xffffff) };
+                    let fg = hs(0x333333);
+                    out.push(
+                        div()
+                            .absolute()
+                            .left(px(ir.x))
+                            .top(px(ir.y))
+                            .w(px(ir.w))
+                            .h(px(ir.h))
+                            .flex()
+                            .items_center()
+                            .px(px(15.0 * z))
+                            .rounded(px(8.0 * z))
+                            .bg(bg)
+                            .border(px(1.2))
+                            .border_color(if pal.dark { hsla(0x000000, 0.10) } else { hs(0xdddddd) })
+                            .text_color(fg)
+                            .text_size(px(16.0 * z))
+                            .child(self.dialog_input.clone())
+                            .into_any_element(),
+                    );
                 }
+                // 头部底部分隔线
                 out.push(
                     div()
                         .absolute()
-                        .left(px(b.x + 24.0))
-                        .top(px(b.y + 120.0))
-                        .text_size(px(11.0))
-                        .text_color(pal.text_sub)
-                        .child("勾选要归入这个分类的项目（已选中的排在最前）")
+                        .left(px(b.x))
+                        .top(px(b.y + 108.0 * z - 1.0))
+                        .w(px(b.w))
+                        .h(px(1.0))
+                        .bg(border_col)
                         .into_any_element(),
                 );
+                if let Some(err) = &self.dialog_error {
+                    out.push(
+                        div()
+                            .absolute()
+                            .left(px(b.x + 22.0 * z))
+                            .top(px(b.y + 90.0 * z))
+                            .text_size(px(10.0 * z))
+                            .text_color(hs(0xe53e3e))
+                            .child(err.clone())
+                            .into_any_element(),
+                    );
+                }
+                // 列表
                 if let Some(list) = ui.list {
-                    let rows = category_dialog_rows(self, selected, *scroll, list);
+                    let rows = category_dialog_rows(self, selected, *scroll, list, z);
                     let mut list_children: Vec<AnyElement> = Vec::new();
-                    for (idx, (_path, name, is_sel, r)) in rows.iter().enumerate() {
-                        let ly = r.y - list.y;
+                    for (idx, (path, _name, is_sel, r)) in rows.iter().enumerate() {
+                        let item = self.items.iter().find(|it| &it.file_path == path);
                         let hovered = self.hover == Some(HoverState::DialogRow(idx));
-                        let row = div()
+                        let ly = r.y - list.y;
+                        let row_bg = if *is_sel {
+                            hsla(0x3498db, 0.10)
+                        } else if hovered {
+                            if pal.dark { hsla(0xffffff, 0.10) } else { hsla(0x000000, 0.05) }
+                        } else {
+                            TRANSPARENT
+                        };
+                        let name = item
+                            .map(|it| it.file_name.clone())
+                            .unwrap_or_else(|| path.rsplit(['\\', '/']).next().unwrap_or(path).to_string());
+                        let ftype = item.map(|it| it.file_type.clone()).unwrap_or_default();
+                        let ico_path = item
+                            .map(|it| {
+                                if it.is_group {
+                                    "imgs/group.png".to_string()
+                                } else {
+                                    it.icon.clone()
+                                }
+                            })
+                            .unwrap_or_default();
+                        let mut row = div()
                             .absolute()
                             .left(px(0.0))
                             .top(px(ly))
                             .w(px(list.w))
-                            .h(px(30.0))
+                            .h(px(r.h))
+                            .rounded(px(8.0 * z))
                             .flex()
                             .flex_row()
                             .items_center()
-                            .gap(px(10.0))
-                            .px(px(10.0))
-                            .rounded(px(6.0))
-                            .bg(if *is_sel {
-                                pal.accent_soft
-                            } else if hovered {
-                                pal.menu_hover
-                            } else {
-                                TRANSPARENT
-                            })
+                            .px(px(10.0 * z))
+                            .bg(row_bg)
                             .cursor_pointer()
                             .child(
                                 div()
-                                    .w(px(16.0))
-                                    .h(px(16.0))
-                                    .rounded(px(4.0))
-                                    .bg(if *is_sel { pal.accent } else { TRANSPARENT })
-                                    .border_1()
-                                    .border_color(if *is_sel { pal.accent } else { pal.text_dim })
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(10.0))
-                                    .text_color(pal.badge_text)
-                                    .child(if *is_sel { "✓" } else { "" }),
+                                    .w(px(24.0 * z))
+                                    .h(px(24.0 * z))
+                                    .mr(px(12.0 * z))
+                                    .flex_none()
+                                    .child(icon_img(&ico_path, 24.0 * z)),
                             )
                             .child(
                                 div()
                                     .flex_1()
-                                    .text_size(px(12.0))
+                                    .min_w(px(0.0))
+                                    .text_size(px(14.0 * z))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text)
+                                    .text_align(TextAlign::Center)
                                     .whitespace_nowrap()
                                     .truncate()
-                                    .child(name.clone()),
+                                    .child(name),
                             );
+                        if !ftype.is_empty() {
+                            row = row.child(
+                                div()
+                                    .ml(px(12.0 * z))
+                                    .flex_none()
+                                    .text_size(px(12.0 * z))
+                                    .text_color(pal.text_sub)
+                                    .whitespace_nowrap()
+                                    .child(ftype),
+                            );
+                        }
                         list_children.push(row.into_any_element());
                     }
                     out.push(
@@ -1452,50 +1481,68 @@ impl TidyApp {
                             .top(px(list.y))
                             .w(px(list.w))
                             .h(px(list.h))
-                            .rounded(px(8.0))
-                            .bg(if pal.dark { pal.panel } else { pal.input_bg })
-                            .border_1()
-                            .border_color(pal.panel_border)
                             .overflow_hidden()
                             .children(list_children)
                             .into_any_element(),
                     );
                 }
-                if let Some(err) = &self.dialog_error {
-                    out.push(
-                        div()
-                            .absolute()
-                            .left(px(b.x + 24.0))
-                            .top(px(b.bottom() - 54.0))
-                            .text_size(px(11.0))
-                            .text_color(pal.danger)
-                            .child(err.clone())
-                            .into_any_element(),
-                    );
-                }
-                out.push(self.render_button(ui.cancel, "取消", pal, false, false, self.hover == Some(HoverState::DialogButton("cancel"))));
-                out.push(self.render_button(ui.confirm, "确定", pal, true, false, self.hover == Some(HoverState::DialogButton("confirm"))));
-            }
-            DialogKind::GroupView { name, scroll, items, .. } => {
+                // 底部栏
                 out.push(
                     div()
                         .absolute()
-                        .left(px(b.x + 22.0))
-                        .top(px(b.y + 18.0))
+                        .left(px(b.x))
+                        .top(px(b.bottom() - 66.0 * z))
+                        .w(px(b.w))
+                        .h(px(1.0))
+                        .bg(border_col)
+                        .into_any_element(),
+                );
+                out.push(self.dialog_btn_custom(
+                    ui.cancel,
+                    "取消",
+                    gray_bg,
+                    gray_hover,
+                    gray_fg,
+                    self.hover == Some(HoverState::DialogButton("cancel")),
+                    z,
+                ));
+                if let Some(dr) = ui.delete {
+                    if is_edit {
+                        out.push(self.dialog_btn_custom(
+                            dr,
+                            "删除",
+                            hs(0xe74c3c),
+                            hs(0xc0392b),
+                            hs(0xffffff),
+                            self.hover == Some(HoverState::DialogButton("delete")),
+                            z,
+                        ));
+                    }
+                }
+                out.push(self.dialog_btn_custom(
+                    ui.confirm,
+                    "确认",
+                    hs(0x3182ce),
+                    hs(0x2b6cb0),
+                    hs(0xffffff),
+                    self.hover == Some(HoverState::DialogButton("confirm")),
+                    z,
+                ));
+            }
+            DialogKind::GroupView { name, scroll, items, .. } => {
+                let header_h = 54.0 * z;
+                out.push(
+                    div()
+                        .absolute()
+                        .left(px(b.x + 20.0 * z))
+                        .top(px(b.y + 16.0 * z))
+                        .h(px(22.0 * z))
                         .flex()
-                        .flex_row()
                         .items_center()
-                        .gap(px(8.0))
-                        .text_size(px(title_size))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(18.0 * z))
+                        .font_weight(FontWeight::BOLD)
                         .text_color(pal.text)
                         .child(name.clone())
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(pal.text_sub)
-                                .child(format!("· {} 项", items.len())),
-                        )
                         .into_any_element(),
                 );
                 if let Some(cr) = ui.close {
@@ -1507,31 +1554,30 @@ impl TidyApp {
                             .top(px(cr.y))
                             .w(px(cr.w))
                             .h(px(cr.h))
-                            .rounded(px(6.0))
-                            .bg(if hovered { pal.menu_hover } else { TRANSPARENT })
+                            .rounded(px(6.0 * z))
+                            .bg(if hovered { pal.accent_soft } else { TRANSPARENT })
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .text_size(px(15.0))
-                            .text_color(pal.text_sub)
-                            .child("✕")
+                            .child(fa_icon(
+                                FA_TIMES,
+                                18.0 * z,
+                                if hovered { pal.accent } else { pal.text_sub },
+                            ))
                             .into_any_element(),
                     );
                 }
-                let (content, rects, _) = crate::interaction::group_view_layout(b, *scroll, items.len());
+                let (content, rects, _) = crate::interaction::group_view_layout(b, *scroll, items.len(), z);
                 if items.is_empty() {
                     out.push(
                         div()
                             .absolute()
-                            .left(px(b.x + 22.0))
-                            .top(px(b.y + b.h / 2.0 - 20.0))
-                            .w(px(b.w - 44.0))
-                            .flex()
-                            .justify_center()
-                            .text_size(px(13.0))
-                            .text_color(pal.text_dim)
-                            .child("这个组还没有成员：从主视图把文件拖到组图标上即可加入")
+                            .left(px(content.x + 20.0 * z))
+                            .top(px(content.y + 20.0 * z))
+                            .text_size(px(14.0 * z))
+                            .text_color(if pal.dark { pal.text_sub } else { hs(0x718096) })
+                            .child("组内没有文件")
                             .into_any_element(),
                     );
                 } else {
@@ -1550,29 +1596,42 @@ impl TidyApp {
                             .top(px(ly))
                             .w(px(r.w))
                             .h(px(r.h))
-                            .rounded(px(10.0))
+                            .rounded(px(15.0 * z))
                             .flex()
                             .flex_col()
                             .items_center()
-                            .pt(px(8.0))
+                            .pt(px(20.0 * z))
+                            .px(px(15.0 * z))
                             .border_1()
                             .border_color(if hovered { pal.card_border } else { TRANSPARENT })
                             .bg(if hovered { pal.card_hover } else { TRANSPARENT })
+                            .opacity(if hovered { 1.0 } else { 0.9 })
                             .cursor_pointer();
                         if hovered {
                             card = card.shadow_md();
                         }
                         card = card
-                            .child(icon_block(item, 64.0))
+                            .child(div().mb(px(15.0 * z)).child(icon_block(item, 64.0 * z, pal)))
                             .child(
                                 div()
-                                    .mt(px(6.0))
-                                    .max_w(px(r.w - 8.0))
-                                    .text_size(px(12.0))
+                                    .w(px(r.w - 30.0 * z))
+                                    .max_h(px(34.0 * z))
+                                    .overflow_hidden()
+                                    .text_size(px(14.0 * z))
+                                    .line_height(px(17.0 * z))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text)
-                                    .whitespace_nowrap()
-                                    .truncate()
+                                    .text_align(TextAlign::Center)
                                     .child(item.file_name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .mt(px(5.0 * z))
+                                    .text_size(px(12.0 * z))
+                                    .line_height(px(15.0 * z))
+                                    .text_color(pal.text_sub)
+                                    .text_align(TextAlign::Center)
+                                    .child(item.type_label.clone()),
                             );
                         cards.push(card.into_any_element());
                     }
@@ -1588,14 +1647,15 @@ impl TidyApp {
                             .into_any_element(),
                     );
                 }
+                let _ = header_h;
             }
             DialogKind::About => {
                 out.push(
                     div()
                         .absolute()
-                        .left(px(b.x + 24.0))
-                        .top(px(b.y + 20.0))
-                        .text_size(px(title_size))
+                        .left(px(b.x + 24.0 * z))
+                        .top(px(b.y + 20.0 * z))
+                        .text_size(px(16.0 * z))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text)
                         .child("TidyDesk")
@@ -1604,14 +1664,22 @@ impl TidyApp {
                 out.push(
                     div()
                         .absolute()
-                        .left(px(b.x + 24.0))
-                        .top(px(b.y + 56.0))
-                        .text_size(px(12.0))
+                        .left(px(b.x + 24.0 * z))
+                        .top(px(b.y + 56.0 * z))
+                        .text_size(px(12.0 * z))
                         .text_color(pal.text_sub)
                         .child(format!("v{} · Rust + GPUI", crate::config::APP_VERSION))
                         .into_any_element(),
                 );
-                out.push(self.render_button(ui.confirm, "关闭", pal, true, false, false));
+                out.push(self.dialog_btn_custom(
+                    ui.confirm,
+                    "关闭",
+                    confirm_bg,
+                    confirm_hover,
+                    hs(0xffffff),
+                    false,
+                    z,
+                ));
             }
         }
         let _ = cx;
@@ -1619,8 +1687,25 @@ impl TidyApp {
     }
 }
 
-fn private_primary(primary: bool) -> bool {
-    primary
+fn menu_item_style(item: &MenuItemDef, pal: &Palette) -> (u32, Hsla, Hsla) {
+    if !item.submenu.is_empty() {
+        return (FA_OBJECT_GROUP, pal.accent, pal.text);
+    }
+    match &item.action {
+        MenuAction::Open | MenuAction::OpenLocation | MenuAction::OpenGroup(_) => {
+            (FA_FOLDER_OPEN, pal.accent, pal.text)
+        }
+        MenuAction::Copy => (FA_COPY, pal.accent, pal.text),
+        MenuAction::Rename | MenuAction::RenameGroup(_) => (FA_EDIT, pal.accent, pal.text),
+        MenuAction::CustomIcon | MenuAction::RestoreIcon => (FA_BRUSH, pal.accent, pal.text),
+        MenuAction::AddToGroup(_) | MenuAction::NewGroup => (FA_OBJECT_GROUP, pal.accent, pal.text),
+        MenuAction::RemoveFromGroup { .. } => (FA_MINUS_CIRCLE, hs(0xe67e22), hs(0xe67e22)),
+        MenuAction::DeleteFile { .. } => (FA_TRASH_ALT, hs(0xff6366), pal.text),
+        MenuAction::DeleteGroup(_) => (FA_TIMES_CIRCLE, pal.accent, pal.text),
+        MenuAction::NewFile(_) => (FA_PLUS, pal.accent, pal.text),
+        MenuAction::Paste => (FA_PASTE, pal.accent, pal.text),
+        MenuAction::Close => (FA_OBJECT_GROUP, pal.accent, pal.text),
+    }
 }
 
 impl Render for TidyApp {
@@ -1679,7 +1764,7 @@ impl Render for TidyApp {
             children.push(m);
         }
         if self.settings_open {
-            children.extend(self.render_settings(&layout, &pal));
+            children.extend(self.render_settings_modal(&layout, &pal));
         }
         if self.dialog.is_some() {
             children.extend(self.render_dialog(&layout, &pal, cx));

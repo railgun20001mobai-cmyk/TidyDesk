@@ -21,6 +21,8 @@ pub struct FileItem {
     pub file_name: String,
     pub full_name: String,
     pub file_type: String,
+    /// 界面展示用的中文类型名（对齐 easyDesktop getFileType 的映射）
+    pub type_label: String,
     pub kind: ItemKind,
     /// 绝对路径 PNG、`file_icos/xxx.png` 或 `imgs/xxx.png`
     pub icon: String,
@@ -134,6 +136,52 @@ fn icon_for(ext: &str, is_dir: bool) -> String {
     format!("file_icos/{}", name)
 }
 
+/// 对齐 easyDesktop `getFileType()` 的展示类型文案
+pub fn type_label_for(file_type: &str, is_dir: bool) -> String {
+    const SCRIPT_TYPES: &[&str] = &[
+        "py", "java", "c", "cpp", "h", "hpp", "cs", "php", "rb", "go", "swift", "kt", "m", "pl",
+        "r", "sh", "bash", "zsh", "lua", "scala", "groovy", "dart", "rs", "jl", "hs", "f", "f90",
+        "f95", "v", "vhd", "clj", "ex", "exs", "elm", "purs", "erl", "hrl", "fs", "fsx", "fsi",
+        "ml", "mli", "pas", "pp", "d", "nim", "cr", "cbl", "cob", "ada", "adb", "ads",
+    ];
+    if is_dir || file_type == "文件夹" || file_type == "dir" {
+        return "文件夹".to_string();
+    }
+    if file_type == "SteamGame" {
+        return "Steam游戏".to_string();
+    }
+    if file_type == "应用组" {
+        return "应用组".to_string();
+    }
+    let e = file_type.trim_start_matches('.').to_lowercase();
+    if SCRIPT_TYPES.contains(&e.as_str()) {
+        return format!("{}脚本文件", e);
+    }
+    let label = match e.as_str() {
+        "doc" | "docx" => "文档",
+        "xls" | "xlsx" => "电子表格",
+        "ppt" | "pptx" => "演示文稿",
+        "pdf" => "PDF文件",
+        "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" => "图片",
+        "mp4" | "mkv" | "avi" | "mov" => "视频",
+        "mp3" | "wav" | "m4a" | "flac" => "音频",
+        "psd" | "fig" => "设计稿",
+        "sql" => "数据库",
+        "json" => "配置文件",
+        "zip" | "rar" | "7z" => "压缩文件",
+        "exe" => "应用程序",
+        "lnk" => "快捷方式",
+        _ => {
+            return if e.is_empty() {
+                "文件".to_string()
+            } else {
+                format!("{}文件", e)
+            };
+        }
+    };
+    label.to_string()
+}
+
 fn is_custom_icon_value(s: &str) -> bool {
     s.starts_with("file_icos/") || s.starts_with("imgs/")
 }
@@ -232,6 +280,7 @@ fn build_item(path: &Path, is_dir: bool, cfg: &Config) -> (ItemKind, FileItem) {
     } else {
         stem
     };
+    let type_label = type_label_for(&file_type, is_dir || ext == "dir");
     let (py, sx) = build_pinyin(&format!("{} {}", display_name, file_name_full));
 
     let item = FileItem {
@@ -239,6 +288,7 @@ fn build_item(path: &Path, is_dir: bool, cfg: &Config) -> (ItemKind, FileItem) {
         file_name: display_name,
         full_name: file_name_full,
         file_type,
+        type_label,
         kind,
         icon,
         preview,
@@ -311,6 +361,7 @@ pub fn group_items() -> Vec<FileItem> {
             file_name: name.clone(),
             full_name: name,
             file_type: "应用组".to_string(),
+            type_label: "应用组".to_string(),
             kind: ItemKind::Exe,
             icon: icons
                 .first()
@@ -368,6 +419,7 @@ pub fn sys_items() -> Vec<FileItem> {
                 file_name: name.to_string(),
                 full_name: "explorer.exe".to_string(),
                 file_type: ".exe".to_string(),
+                type_label: "应用程序".to_string(),
                 kind: ItemKind::Exe,
                 icon,
                 preview: None,
@@ -517,6 +569,7 @@ pub fn group_contents(gid: &str) -> Vec<FileItem> {
                 .and_then(|x| x.as_str())
                 .map(|s| s.to_string())
                 .unwrap_or(item.file_type);
+            item.type_label = type_label_for(&item.file_type, item.kind == ItemKind::Dir);
             item.starred = star_of(&path);
             Some(item)
         })
@@ -727,7 +780,22 @@ pub fn rename_path(old: &Path, new_name: &str) -> Result<String, String> {
         return Err("文件名包含非法字符".into());
     }
     let parent = old.parent().ok_or_else(|| "无法获取父目录".to_string())?;
-    let target = parent.join(new_name);
+    // 原版行为：重命名输入的是不含扩展名的显示名，自动保留原扩展名；
+    // 目录不补扩展名；输入已带相同扩展名时不重复补。
+    let is_dir = old.is_dir();
+    let ext = old
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    let final_name = if is_dir
+        || ext.is_empty()
+        || new_name.to_lowercase().ends_with(&ext.to_lowercase())
+    {
+        new_name.to_string()
+    } else {
+        format!("{}{}", new_name, ext)
+    };
+    let target = parent.join(&final_name);
     if target == old {
         return Ok(target.to_string_lossy().to_string());
     }
@@ -795,6 +863,7 @@ mod tests {
             file_name: "微信".into(),
             full_name: "微信.lnk".into(),
             file_type: ".lnk".into(),
+            type_label: "快捷方式".into(),
             kind: ItemKind::Exe,
             icon: String::new(),
             preview: None,
@@ -845,13 +914,16 @@ mod tests {
         let pptx = create_new(&base, NewFileKind::Pptx).unwrap();
         assert!(pptx.exists() && pptx.metadata().unwrap().len() > 100);
 
-        // 重命名冲突与非法字符
+        // 重命名：非法字符报错；与原版一致自动保留原扩展名；目标已存在报错
         assert!(rename_path(&txt, "新的名字.txt").is_ok());
         assert!(rename_path(&base.join("新的名字.txt"), "a/b").is_err());
-        assert!(rename_path(&base.join("新的名字.txt"), "新建文档.docx").is_err());
+        let kept_ext = rename_path(&base.join("新的名字.txt"), "改个名字").unwrap();
+        assert!(kept_ext.ends_with("改个名字.txt"));
+        let txt_b = create_new(&base, NewFileKind::Txt).unwrap();
+        assert!(rename_path(&txt_b, "改个名字").is_err());
 
         // 复制重名自动加“ - 副本”
-        let renamed = base.join("新的名字.txt");
+        let renamed = base.join("改个名字.txt");
         let copied = copy_into(&renamed.to_string_lossy(), &base);
         assert!(copied.is_some());
         let copied2 = copy_into(&renamed.to_string_lossy(), &base);

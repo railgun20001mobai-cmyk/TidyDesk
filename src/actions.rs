@@ -21,62 +21,149 @@ pub struct DialogUI {
     pub cancel: Rect,
     pub confirm: Rect,
     pub secondary: Option<Rect>,
+    pub delete: Option<Rect>,
     pub close: Option<Rect>,
 }
 
-pub fn dialog_box_rect(kind: &DialogKind, w: f32, h: f32) -> Rect {
-    let (bw, bh): (f32, f32) = match kind {
-        DialogKind::NewCategory { .. } | DialogKind::EditCategory { .. } => (540.0, 462.0),
-        DialogKind::GroupView { .. } => (690.0, 520.0),
-        DialogKind::DeleteFile { .. } => (430.0, 226.0),
-        DialogKind::ConfirmDeleteGroup { .. } | DialogKind::ConfirmDeleteCategory { .. } => {
-            (410.0, 208.0)
-        }
-        DialogKind::Rename { .. } | DialogKind::GroupRename { .. } => (390.0, 204.0),
-        DialogKind::About => (380.0, 200.0),
-    };
-    let bw = bw.min((w - 40.0).max(200.0));
-    let bh = bh.min((h - 40.0).max(120.0));
-    Rect::new(((w - bw) / 2.0).round(), ((h - bh) / 2.0).round(), bw, bh)
+pub fn new_file_kind_label(kind: NewFileKind) -> &'static str {
+    match kind {
+        NewFileKind::Docx => "Word 文档 (.docx)",
+        NewFileKind::Xlsx => "Excel 表格 (.xlsx)",
+        NewFileKind::Pptx => "PPT 演示 (.pptx)",
+        NewFileKind::Txt => "文本文件 (.txt)",
+        NewFileKind::Folder => "文件夹",
+    }
 }
 
-pub fn dialog_ui(kind: &DialogKind, w: f32, h: f32) -> DialogUI {
-    let b = dialog_box_rect(kind, w, h);
+pub fn next_new_file_kind(kind: NewFileKind) -> NewFileKind {
+    match kind {
+        NewFileKind::Docx => NewFileKind::Xlsx,
+        NewFileKind::Xlsx => NewFileKind::Pptx,
+        NewFileKind::Pptx => NewFileKind::Txt,
+        NewFileKind::Txt => NewFileKind::Folder,
+        NewFileKind::Folder => NewFileKind::Docx,
+    }
+}
+
+/// 对话框尺寸全部按原版 CSS（px）× 缩放比 z 计算
+pub fn dialog_box_rect(kind: &DialogKind, w: f32, h: f32, z: f32) -> Rect {
+    let (bw, bh): (f32, f32) = match kind {
+        DialogKind::NewCategory { .. } | DialogKind::EditCategory { .. } => {
+            ((600.0 * z).min(w * 0.90), (h * 0.90).min(h - 16.0 * z))
+        }
+        DialogKind::GroupView { items, .. } => {
+            let bw = (700.0 * z).min(w * 0.70);
+            let header_h = 54.0 * z;
+            let body_pad = 20.0 * z;
+            let gap = 15.0 * z;
+            let min_w = 120.0 * z;
+            let cols = (((bw - body_pad * 2.0 + gap) / (min_w + gap)).floor() as usize).max(1);
+            let rows = (items.len() + cols - 1) / cols;
+            let inner = if items.is_empty() {
+                // 空组：loading-indicator 上下 padding 20px + 文本行高（实测比 14px 行高多约 10px）
+                50.0 * z + 20.0 * z
+            } else {
+                rows as f32 * (156.0 * z + gap) - gap
+            };
+            let bh = (header_h + body_pad * 2.0 + inner).min(h * 0.80);
+            (bw, bh.max(100.0 * z))
+        }
+        DialogKind::DeleteFile { .. } => ((500.0 * z).min(w * 0.90), 184.0 * z),
+        DialogKind::ConfirmDeleteGroup { .. } => ((460.0 * z).min(w * 0.90), 250.0 * z),
+        DialogKind::Rename { .. }
+        | DialogKind::GroupRename { .. }
+        | DialogKind::NewFile { .. }
+        | DialogKind::NewGroup => ((500.0 * z).min(w * 0.90), 207.0 * z),
+        DialogKind::About => (380.0 * z, 200.0 * z),
+    };
+    let bw = bw.min((w - 20.0).max(160.0));
+    let bh = bh.min((h - 20.0).max(100.0));
+    Rect::new(((w - bw) * 0.5).round(), ((h - bh) * 0.5).round(), bw, bh)
+}
+
+pub fn dialog_ui(kind: &DialogKind, w: f32, h: f32, z: f32) -> DialogUI {
+    let b = dialog_box_rect(kind, w, h, z);
     let mut ui = DialogUI {
         box_rect: b,
         ..Default::default()
     };
+    let btn_font = 14.0 * z;
+    let btn_h = 36.0 * z;
+    let btn_w = |label: &str, px: f32| text_width(label, btn_font) + px * 2.0 * z;
     match kind {
         DialogKind::NewCategory { .. } | DialogKind::EditCategory { .. } => {
-            ui.input = Some(Rect::new(b.x + 24.0, b.y + 78.0, b.w - 48.0, 34.0));
-            ui.list = Some(Rect::new(
-                b.x + 24.0,
-                b.y + 144.0,
-                b.w - 48.0,
-                (b.h - 144.0 - 64.0).max(60.0),
+            let pad_x = 20.0 * z;
+            let header_h = 108.0 * z;
+            let footer_h = 66.0 * z;
+            let body_pad = 20.0 * z;
+            ui.input = Some(Rect::new(
+                b.x + pad_x,
+                b.y + 56.0 * z,
+                b.w - pad_x * 2.0,
+                33.0 * z,
             ));
-            ui.confirm = Rect::new(b.right() - 24.0 - 84.0, b.bottom() - 24.0 - 32.0, 84.0, 32.0);
-            ui.cancel = Rect::new(ui.confirm.x - 10.0 - 84.0, ui.confirm.y, 84.0, 32.0);
+            let list_y = b.y + header_h + body_pad;
+            ui.list = Some(Rect::new(
+                b.x + pad_x,
+                list_y,
+                b.w - pad_x * 2.0,
+                (b.bottom() - footer_h - body_pad - list_y).max(40.0 * z),
+            ));
+            let by = b.bottom() - 15.0 * z - btn_h;
+            let cw = btn_w("确认", 20.0);
+            let dw = btn_w("删除", 20.0);
+            let xw = btn_w("取消", 20.0);
+            ui.confirm = Rect::new(b.right() - pad_x - cw, by, cw, btn_h);
+            if matches!(kind, DialogKind::EditCategory { .. }) {
+                let d = Rect::new(ui.confirm.x - 10.0 * z - dw, by, dw, btn_h);
+                ui.delete = Some(d);
+                ui.cancel = Rect::new(d.x - 10.0 * z - xw, by, xw, btn_h);
+            } else {
+                ui.cancel = Rect::new(ui.confirm.x - 10.0 * z - xw, by, xw, btn_h);
+            }
         }
         DialogKind::GroupView { .. } => {
-            ui.close = Some(Rect::new(b.right() - 40.0, b.y + 12.0, 28.0, 28.0));
+            ui.close = Some(Rect::new(
+                b.right() - 20.0 * z - 28.0 * z,
+                b.y + 13.0 * z,
+                28.0 * z,
+                28.0 * z,
+            ));
         }
         DialogKind::DeleteFile { .. } => {
-            ui.confirm = Rect::new(b.right() - 24.0 - 96.0, b.bottom() - 24.0 - 32.0, 96.0, 32.0);
-            ui.secondary = Some(Rect::new(ui.confirm.x - 8.0 - 96.0, ui.confirm.y, 96.0, 32.0));
-            ui.cancel = Rect::new(ui.secondary.unwrap().x - 8.0 - 72.0, ui.confirm.y, 72.0, 32.0);
+            let labels = ["取消", "彻底删除", "移到回收站"];
+            let ws: Vec<f32> = labels.iter().map(|l| btn_w(l, 25.0)).collect();
+            let gap = 15.0 * z;
+            let total = ws.iter().sum::<f32>() + gap * 2.0;
+            let y = b.bottom() - 30.0 * z - btn_h;
+            let x0 = b.x + (b.w - total) * 0.5;
+            ui.cancel = Rect::new(x0, y, ws[0], btn_h);
+            ui.confirm = Rect::new(x0 + ws[0] + gap, y, ws[1], btn_h);
+            ui.secondary = Some(Rect::new(x0 + ws[0] + ws[1] + gap * 2.0, y, ws[2], btn_h));
         }
-        DialogKind::ConfirmDeleteGroup { .. } | DialogKind::ConfirmDeleteCategory { .. } => {
-            ui.confirm = Rect::new(b.right() - 24.0 - 96.0, b.bottom() - 24.0 - 32.0, 96.0, 32.0);
-            ui.cancel = Rect::new(ui.confirm.x - 10.0 - 84.0, ui.confirm.y, 84.0, 32.0);
+        DialogKind::ConfirmDeleteGroup { .. } => {
+            let cw = btn_w("解散组", 25.0);
+            let xw = btn_w("取消", 25.0);
+            let gap = 15.0 * z;
+            let y = b.bottom() - 30.0 * z - btn_h;
+            ui.confirm = Rect::new(b.right() - 30.0 * z - cw, y, cw, btn_h);
+            ui.cancel = Rect::new(ui.confirm.x - gap - xw, y, xw, btn_h);
         }
-        DialogKind::Rename { .. } | DialogKind::GroupRename { .. } => {
-            ui.input = Some(Rect::new(b.x + 24.0, b.y + 78.0, b.w - 48.0, 36.0));
-            ui.confirm = Rect::new(b.right() - 24.0 - 84.0, b.bottom() - 24.0 - 32.0, 84.0, 32.0);
-            ui.cancel = Rect::new(ui.confirm.x - 10.0 - 84.0, ui.confirm.y, 84.0, 32.0);
+        DialogKind::Rename { .. }
+        | DialogKind::GroupRename { .. }
+        | DialogKind::NewFile { .. }
+        | DialogKind::NewGroup => {
+            let pad = 30.0 * z;
+            ui.input = Some(Rect::new(b.x + pad, b.y + 72.0 * z, b.w - pad * 2.0, 44.0 * z));
+            let cw = btn_w("确认", 20.0);
+            let xw = btn_w("取消", 20.0);
+            let gap = 10.0 * z;
+            let y = b.bottom() - pad - btn_h;
+            ui.confirm = Rect::new(b.right() - pad - cw, y, cw, btn_h);
+            ui.cancel = Rect::new(ui.confirm.x - gap - xw, y, xw, btn_h);
         }
         DialogKind::About => {
-            ui.confirm = Rect::new(b.right() - 24.0 - 84.0, b.bottom() - 24.0 - 32.0, 84.0, 32.0);
+            ui.confirm = Rect::new(b.right() - 24.0 * z - 84.0 * z, b.bottom() - 24.0 * z - 32.0 * z, 84.0 * z, 32.0 * z);
             ui.cancel = ui.confirm;
         }
     }
@@ -89,15 +176,18 @@ pub fn category_dialog_rows(
     selected: &HashSet<String>,
     scroll: f32,
     list_rect: Rect,
+    z: f32,
 ) -> Vec<(String, String, bool, Rect)> {
     let mut all: Vec<&FileItem> = app.items.iter().collect();
     // 已选中的排最前
     all.sort_by_key(|it| if selected.contains(&it.file_path) { 0 } else { 1 });
+    let pitch = 54.0 * z;
+    let row_h = 44.0 * z;
     let mut out = Vec::new();
     for (i, it) in all.iter().enumerate() {
-        let y = list_rect.y + i as f32 * 30.0 - scroll;
-        let r = Rect::new(list_rect.x, y, list_rect.w, 30.0);
-        if y + 30.0 <= list_rect.y || y >= list_rect.bottom() {
+        let y = list_rect.y + i as f32 * pitch - scroll;
+        let r = Rect::new(list_rect.x, y, list_rect.w, row_h);
+        if y + row_h <= list_rect.y || y >= list_rect.bottom() {
             continue;
         }
         out.push((
@@ -117,6 +207,29 @@ impl TidyApp {
         self.cfg = config::get();
         self.palette = crate::theme::Palette::for_theme(&self.cfg.theme);
         self.view = if self.cfg.view == "list" { ViewMode::List } else { ViewMode::Grid };
+    }
+
+    /// 文本输入组件的字号随界面缩放同步（GPUI 的 TextInput 内部按 px 绘制）
+    pub fn sync_input_fonts(&mut self, cx: &mut Context<Self>) {
+        let z = (self.cfg.scale as f32 / 100.0).clamp(0.5, 1.3);
+        let targets = [14.0 * z, 16.0 * z, 14.0 * z];
+        let entities = [
+            self.search_input.clone(),
+            self.dialog_input.clone(),
+            self.hotkey_input.clone(),
+        ];
+        let mut changed = false;
+        for (ent, target) in entities.iter().zip(targets.iter()) {
+            let cur = ent.read(cx).font_size;
+            if (cur - *target).abs() > 0.05 {
+                let t = *target;
+                ent.update(cx, |i, _| i.set_font_size(t));
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
     }
 
     pub fn load_categories(&mut self) {
@@ -355,8 +468,10 @@ impl TidyApp {
             },
         });
         self.menu = None;
+        self.submenu_parent = None;
         self.settings_open = false;
         self.dialog_error = None;
+        self.selected.clear();
         cx.notify();
     }
 
@@ -374,10 +489,23 @@ impl TidyApp {
         MenuItemDef {
             label: label.to_string(),
             action,
-            danger: false,
-            separator_before: false,
             disabled: false,
+            submenu: Vec::new(),
         }
+    }
+
+    fn menu_def_sub(label: &str, action: MenuAction, submenu: Vec<MenuItemDef>) -> MenuItemDef {
+        MenuItemDef {
+            label: label.to_string(),
+            action,
+            disabled: false,
+            submenu,
+        }
+    }
+
+    /// 原版只在默认文件夹根目录显示“添加到组 / 新建组”
+    fn at_default_root(&self) -> bool {
+        self.dir_stack.is_empty()
     }
 
     pub fn show_menu_at(
@@ -388,6 +516,7 @@ impl TidyApp {
         group_gid: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.submenu_parent = None;
         self.menu = Some(MenuState {
             pos,
             items,
@@ -411,59 +540,46 @@ impl TidyApp {
             let gid = item.group_id.clone().unwrap_or_default();
             items.push(Self::menu_def("打开组", MenuAction::OpenGroup(gid.clone())));
             items.push(Self::menu_def("重命名", MenuAction::RenameGroup(gid.clone())));
-            let mut del = Self::menu_def("解散组", MenuAction::DeleteGroup(gid.clone()));
-            del.danger = true;
-            del.separator_before = true;
-            items.push(del);
+            items.push(Self::menu_def("解散组", MenuAction::DeleteGroup(gid.clone())));
             self.show_menu_at(pos, items, MenuTarget::Item(visible_idx), Some(gid), cx);
             return;
         }
-        items.push(Self::menu_def("打开", MenuAction::Open));
+        // 原版系统应用（此电脑/控制面板/回收站）不弹右键菜单
         if item.sys_app {
-            self.show_menu_at(pos, items, MenuTarget::Item(visible_idx), None, cx);
+            self.menu = None;
+            self.submenu_parent = None;
+            cx.notify();
             return;
         }
+        items.push(Self::menu_def("打开", MenuAction::Open));
         items.push(Self::menu_def("打开文件所在位置", MenuAction::OpenLocation));
-        {
-            let mut copy = Self::menu_def("复制", MenuAction::Copy);
-            copy.separator_before = true;
-            items.push(copy);
-        }
+        items.push(Self::menu_def("复制", MenuAction::Copy));
         items.push(Self::menu_def("重命名", MenuAction::Rename));
         if item.edit_ico {
             items.push(Self::menu_def("恢复默认图标", MenuAction::RestoreIcon));
         } else {
             items.push(Self::menu_def("自定义图标", MenuAction::CustomIcon));
         }
-        // 添加到组
-        if let Some(map) = config::read_groups().as_object().cloned() {
-            for (gid, g) in map {
-                let gname = g.get("name").and_then(|v| v.as_str()).unwrap_or("应用组");
-                items.push(Self::menu_def(
-                    &format!("添加到组 · {gname}"),
-                    MenuAction::AddToGroup(gid),
-                ));
+        // 添加到组（带子菜单，仅默认文件夹根目录显示）
+        if self.at_default_root() {
+            let mut sub = Vec::new();
+            if let Some(obj) = config::read_groups().as_object() {
+                for (gid, g) in obj {
+                    let gname = g.get("name").and_then(|v| v.as_str()).unwrap_or("应用组");
+                    sub.push(Self::menu_def(gname, MenuAction::AddToGroup(gid.clone())));
+                }
             }
-        }
-        if self.is_in_group_view() {
-            if let Some(gid) = self.group_view_gid() {
-                items.push(Self::menu_def(
-                    "移出应用组",
-                    MenuAction::RemoveFromGroup { gid, path: item.file_path.clone() },
-                ));
+            if sub.is_empty() {
+                let mut empty = Self::menu_def("暂无组，请先新建", MenuAction::Close);
+                empty.disabled = true;
+                sub.push(empty);
             }
+            items.push(Self::menu_def_sub("添加到组", MenuAction::Close, sub));
         }
-        let star_label = if item.starred { "取消标星" } else { "标星" };
-        items.push(Self::menu_def(star_label, MenuAction::Star(!item.starred)));
-        {
-            let mut del = Self::menu_def(
-                "删除",
-                MenuAction::DeleteFile { path: item.file_path.clone(), name: item.full_name.clone() },
-            );
-            del.danger = true;
-            del.separator_before = true;
-            items.push(del);
-        }
+        items.push(Self::menu_def(
+            "删除",
+            MenuAction::DeleteFile { path: item.file_path.clone(), name: item.file_name.clone() },
+        ));
         self.show_menu_at(pos, items, MenuTarget::Item(visible_idx), None, cx);
     }
 
@@ -473,48 +589,39 @@ impl TidyApp {
         let mut items = Vec::new();
         items.push(Self::menu_def("打开", MenuAction::Open));
         items.push(Self::menu_def("打开文件所在位置", MenuAction::OpenLocation));
+        items.push(Self::menu_def("复制", MenuAction::Copy));
+        items.push(Self::menu_def("重命名", MenuAction::Rename));
+        let edit = item.as_ref().map(|i| i.edit_ico).unwrap_or(false);
+        if edit {
+            items.push(Self::menu_def("恢复默认图标", MenuAction::RestoreIcon));
+        } else {
+            items.push(Self::menu_def("自定义图标", MenuAction::CustomIcon));
+        }
         items.push(Self::menu_def(
-            "移出应用组",
+            "删除",
+            MenuAction::DeleteFile {
+                path: path.clone(),
+                name: Path::new(&path)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| path.clone()),
+            },
+        ));
+        items.push(Self::menu_def(
+            "从组中移除",
             MenuAction::RemoveFromGroup { gid: gid.clone(), path: path.clone() },
         ));
-        if let Some(it) = &item {
-            let star_label = if it.starred { "取消标星" } else { "标星" };
-            items.push(Self::menu_def(star_label, MenuAction::Star(!it.starred)));
-        }
         self.show_menu_at(pos, items, MenuTarget::GroupViewItem(path), Some(gid), cx);
     }
 
     pub fn open_blank_menu(&mut self, pos: (f32, f32), cx: &mut Context<Self>) {
-        let can_paste = !self.clipboard_paths.is_empty() || !win32::get_clipboard_files().is_empty();
         let mut items = Vec::new();
-        let mut paste = Self::menu_def("粘贴", MenuAction::Paste);
-        paste.disabled = !can_paste;
-        items.push(paste);
-        let mut nf = Self::menu_def("新建文件夹", MenuAction::NewFile(NewFileKind::Folder));
-        nf.separator_before = true;
-        items.push(nf);
-        items.push(Self::menu_def("新建文本文档", MenuAction::NewFile(NewFileKind::Txt)));
-        items.push(Self::menu_def("新建 Word 文档", MenuAction::NewFile(NewFileKind::Docx)));
-        items.push(Self::menu_def("新建 Excel 表格", MenuAction::NewFile(NewFileKind::Xlsx)));
-        items.push(Self::menu_def("新建 PPT 演示文稿", MenuAction::NewFile(NewFileKind::Pptx)));
-        items.push(Self::menu_def("新建应用组", MenuAction::NewGroup));
-        self.show_menu_at(pos, items, MenuTarget::Blank, None, cx);
-    }
-
-    pub fn open_category_menu(&mut self, name: String, pos: (f32, f32), cx: &mut Context<Self>) {
-        let mut items = Vec::new();
-        items.push(Self::menu_def("编辑 / 重命名", MenuAction::EditCategory(name.clone())));
-        {
-            let mut up = Self::menu_def("上移", MenuAction::MoveCategory { name: name.clone(), dir: -1 });
-            up.separator_before = true;
-            items.push(up);
+        items.push(Self::menu_def("粘贴", MenuAction::Paste));
+        items.push(Self::menu_def("新建", MenuAction::NewFile(NewFileKind::Docx)));
+        if self.at_default_root() {
+            items.push(Self::menu_def("新建组", MenuAction::NewGroup));
         }
-        items.push(Self::menu_def("下移", MenuAction::MoveCategory { name: name.clone(), dir: 1 }));
-        let mut del = Self::menu_def("删除分类", MenuAction::DeleteCategory(name.clone()));
-        del.danger = true;
-        del.separator_before = true;
-        items.push(del);
-        self.show_menu_at(pos, items, MenuTarget::Category(name), None, cx);
+        self.show_menu_at(pos, items, MenuTarget::Blank, None, cx);
     }
 
     pub fn is_in_group_view(&self) -> bool {
@@ -572,11 +679,16 @@ impl TidyApp {
             }
             MenuAction::Rename => {
                 if let Some(p) = self.target_path(&target) {
-                    let path = Path::new(&p);
-                    let prefill = path
-                        .file_name()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_default();
+                    let prefill = match &target {
+                        MenuTarget::Item(v) => self
+                            .item_at_visible(*v)
+                            .map(|i| i.file_name.clone())
+                            .unwrap_or_default(),
+                        _ => Path::new(&p)
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().to_string())
+                            .unwrap_or_default(),
+                    };
                     self.open_rename_dialog(p, false, &prefill, cx);
                 }
             }
@@ -598,11 +710,6 @@ impl TidyApp {
                 if let Some(p) = self.target_path(&target) {
                     config::set_icon(&p, None);
                     self.reload_items();
-                }
-            }
-            MenuAction::Star(flag) => {
-                if let Some(p) = self.target_path(&target) {
-                    self.set_starred(&p, flag, cx);
                 }
             }
             MenuAction::AddToGroup(gid) => {
@@ -655,20 +762,13 @@ impl TidyApp {
                 self.dialog_error = None;
             }
             MenuAction::NewFile(kind) => {
-                let dir = self.current_dir_for_ops();
-                match files::create_new(&dir, kind) {
-                    Ok(p) => {
-                        crate::logging::info("file", format!("new: {}", p.display()));
-                        self.reload_items();
-                    }
-                    Err(e) => {
-                        crate::logging::error("file", format!("新建失败: {e}"));
-                        self.dialog_error = Some(format!("新建失败: {e}"));
-                    }
-                }
+                // 原版点“新建”先打开新建文件对话框
+                self.dialog = Some(DialogState { kind: DialogKind::NewFile { kind } });
+                self.dialog_error = None;
+                self.needs_focus_root = true;
             }
             MenuAction::NewGroup => {
-                self.create_new_group(cx);
+                self.open_new_group_dialog(cx);
             }
             MenuAction::Paste => {
                 self.do_paste();
@@ -678,18 +778,6 @@ impl TidyApp {
                     kind: DialogKind::DeleteFile { path, name },
                 });
                 self.dialog_error = None;
-            }
-            MenuAction::EditCategory(name) => {
-                self.open_edit_category_dialog(&name, cx);
-            }
-            MenuAction::DeleteCategory(name) => {
-                self.dialog = Some(DialogState {
-                    kind: DialogKind::ConfirmDeleteCategory { name },
-                });
-                self.dialog_error = None;
-            }
-            MenuAction::MoveCategory { name, dir } => {
-                self.move_category(&name, dir);
             }
         }
         let _ = group_gid_ctx;
@@ -746,26 +834,25 @@ impl TidyApp {
         }
     }
 
-    pub fn create_new_group(&mut self, cx: &mut Context<Self>) {
-        let mut groups = config::read_groups();
-        let existing: Vec<String> = groups
-            .as_object()
-            .map(|m| {
-                m.values()
-                    .filter_map(|g| g.get("name").and_then(|v| v.as_str()).map(|s| s.to_string()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut name = "新建组".to_string();
-        if existing.iter().any(|n| n == &name) {
-            for i in 1..999 {
-                let cand = format!("新建组-{}", i);
-                if !existing.iter().any(|n| n == &cand) {
-                    name = cand;
-                    break;
-                }
-            }
+    pub fn open_new_group_dialog(&mut self, cx: &mut Context<Self>) {
+        self.dialog = Some(DialogState { kind: DialogKind::NewGroup });
+        self.dialog_error = None;
+        self.dialog_input.update(cx, |i, cx| {
+            i.set_text_silent("", cx);
+            i.set_placeholder_silent("输入新文件名", cx);
+        });
+        self.needs_focus_dialog = true;
+        self.menu = None;
+        self.submenu_parent = None;
+        cx.notify();
+    }
+
+    pub fn create_group_with_name(&mut self, name: &str, cx: &mut Context<Self>) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
         }
+        let mut groups = config::read_groups();
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
@@ -780,10 +867,12 @@ impl TidyApp {
             o.insert(gid.clone(), json!({"name": name, "files": []}));
         }
         config::write_groups(&groups);
-        config::add_file_to_class(&self.current_class, &format!("__group__:{}", gid), &name);
+        config::add_file_to_class(&self.current_class, &format!("__group__:{}", gid), name);
+        self.dialog = None;
+        self.dialog_error = None;
         self.load_categories();
         self.reload_items();
-        self.open_group_rename_dialog(gid, &name, cx);
+        cx.notify();
     }
 
     pub fn do_paste(&mut self) {
@@ -805,19 +894,6 @@ impl TidyApp {
         }
     }
 
-    pub fn move_category(&mut self, name: &str, dir: i32) {
-        let mut names: Vec<String> = self.categories.iter().map(|(n, _)| n.clone()).collect();
-        let Some(idx) = names.iter().position(|n| n == name) else { return };
-        let new_idx = idx as i32 + dir;
-        if new_idx < 0 || new_idx >= names.len() as i32 {
-            return;
-        }
-        names.swap(idx, new_idx as usize);
-        config::update("class_order", json!(names));
-        self.refresh_cfg_only();
-        self.load_categories();
-    }
-
     // ===== 对话框开启 =====
 
     fn open_rename_dialog(&mut self, path: String, is_group: bool, prefill: &str, cx: &mut Context<Self>) {
@@ -825,9 +901,13 @@ impl TidyApp {
             kind: DialogKind::Rename { path, is_group },
         });
         self.dialog_error = None;
-        self.dialog_input.update(cx, |i, cx| i.set_text_silent(prefill, cx));
+        self.dialog_input.update(cx, |i, cx| {
+            i.set_text_silent(prefill, cx);
+            i.set_placeholder_silent("输入新文件名", cx);
+        });
         self.needs_focus_dialog = true;
         self.menu = None;
+        self.submenu_parent = None;
         cx.notify();
     }
 
@@ -836,9 +916,13 @@ impl TidyApp {
             kind: DialogKind::GroupRename { gid },
         });
         self.dialog_error = None;
-        self.dialog_input.update(cx, |i, cx| i.set_text_silent(prefill, cx));
+        self.dialog_input.update(cx, |i, cx| {
+            i.set_text_silent(prefill, cx);
+            i.set_placeholder_silent("输入新文件名", cx);
+        });
         self.needs_focus_dialog = true;
         self.menu = None;
+        self.submenu_parent = None;
         cx.notify();
     }
 
@@ -848,9 +932,13 @@ impl TidyApp {
             kind: DialogKind::NewCategory { selected, scroll: 0.0 },
         });
         self.dialog_error = None;
-        self.dialog_input.update(cx, |i, cx| i.set_text_silent("", cx));
+        self.dialog_input.update(cx, |i, cx| {
+            i.set_text_silent("", cx);
+            i.set_placeholder_silent("分类名", cx);
+        });
         self.needs_focus_dialog = true;
         self.menu = None;
+        self.submenu_parent = None;
         cx.notify();
     }
 
@@ -864,9 +952,13 @@ impl TidyApp {
             },
         });
         self.dialog_error = None;
-        self.dialog_input.update(cx, |i, cx| i.set_text_silent(name, cx));
+        self.dialog_input.update(cx, |i, cx| {
+            i.set_text_silent(name, cx);
+            i.set_placeholder_silent("分类名", cx);
+        });
         self.needs_focus_dialog = true;
         self.menu = None;
+        self.submenu_parent = None;
         cx.notify();
     }
 
@@ -933,10 +1025,39 @@ impl TidyApp {
                 window.focus(&self.focus_handle, cx);
                 cx.notify();
             }
+            DialogKind::NewGroup => {
+                let name = self.dialog_input.read(cx).text();
+                self.create_group_with_name(&name, cx);
+                window.focus(&self.focus_handle, cx);
+                cx.notify();
+            }
+            DialogKind::NewFile { kind } => {
+                let dir = self.current_dir_for_ops();
+                match files::create_new(&dir, kind) {
+                    Ok(p) => {
+                        crate::logging::info("file", format!("new: {}", p.display()));
+                        self.dialog = None;
+                        self.dialog_error = None;
+                        self.reload_items();
+                        window.focus(&self.focus_handle, cx);
+                        cx.notify();
+                    }
+                    Err(e) => {
+                        crate::logging::error("file", format!("新建失败: {e}"));
+                        self.dialog_error = Some(format!("新建失败: {e}"));
+                        cx.notify();
+                    }
+                }
+            }
             DialogKind::NewCategory { selected, .. } => {
                 let name = self.dialog_input.read(cx).text().trim().to_string();
                 if name.is_empty() || name == "全部" || name == "all" {
-                    self.dialog_error = Some("分类名不能为空，且不能叫「全部」".into());
+                    self.dialog_error = Some("分类名不能为空".into());
+                    cx.notify();
+                    return;
+                }
+                if selected.is_empty() {
+                    self.dialog_error = Some("请选择至少一个文件或文件夹".into());
                     cx.notify();
                     return;
                 }
@@ -975,7 +1096,12 @@ impl TidyApp {
             DialogKind::EditCategory { original, selected, .. } => {
                 let new_name = self.dialog_input.read(cx).text().trim().to_string();
                 if new_name.is_empty() || new_name == "全部" || new_name == "all" {
-                    self.dialog_error = Some("分类名不能为空，且不能叫「全部」".into());
+                    self.dialog_error = Some("分类名不能为空".into());
+                    cx.notify();
+                    return;
+                }
+                if selected.is_empty() {
+                    self.dialog_error = Some("请选择至少一个文件或文件夹".into());
                     cx.notify();
                     return;
                 }
@@ -1036,28 +1162,26 @@ impl TidyApp {
                 window.focus(&self.focus_handle, cx);
                 cx.notify();
             }
-            DialogKind::ConfirmDeleteCategory { name } => {
-                let dir = config::default_dir_key();
-                let mut classes = config::read_classes();
-                if let Some(dm) = classes.get_mut(&dir).and_then(|v| v.as_object_mut()) {
-                    dm.remove(&name);
-                }
-                config::write_classes(&classes);
-                let mut order = self.cfg.class_order.clone();
-                order.retain(|x| x != &name);
-                config::update("class_order", json!(order));
-                if self.current_class == name {
-                    self.current_class = "全部".into();
-                }
-                self.refresh_cfg_only();
-                self.load_categories();
-                self.dialog = None;
-                self.reload_items();
-                window.focus(&self.focus_handle, cx);
-                cx.notify();
-            }
             DialogKind::DeleteFile { .. } | DialogKind::GroupView { .. } | DialogKind::About => {}
         }
+    }
+
+    /// 删除分类集合（不删文件），对应原版分类设置对话框的“删除”按钮
+    pub fn delete_category_by_name(&mut self, name: &str) {
+        let dir = config::default_dir_key();
+        let mut classes = config::read_classes();
+        if let Some(dm) = classes.get_mut(&dir).and_then(|v| v.as_object_mut()) {
+            dm.remove(name);
+        }
+        config::write_classes(&classes);
+        let mut order = self.cfg.class_order.clone();
+        order.retain(|x| x != name);
+        config::update("class_order", json!(order));
+        if self.current_class == name {
+            self.current_class = "全部".into();
+        }
+        self.refresh_cfg_only();
+        self.load_categories();
     }
 
     pub fn confirm_delete_file(&mut self, recycle: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -1313,34 +1437,45 @@ impl TidyApp {
                 config::update("theme", json!(t));
                 self.refresh_cfg_only();
             }
-            SettingsAction::SetView(v) => {
-                config::update("view", json!(v));
+            SettingsAction::CycleSelect(key) => {
+                let cur = match key {
+                    "cf_type" => self.cfg.cf_type.clone(),
+                    "corner_size" => self.cfg.corner_size.clone(),
+                    "out_cf_type" => self.cfg.out_cf_type.clone(),
+                    "outPos" => self.cfg.out_pos.clone(),
+                    "dbc_action" => self.cfg.dbc_action.clone(),
+                    "themeChangeType" => self.cfg.theme_change_type.clone(),
+                    "bgType" => self.cfg.bg_type.clone(),
+                    _ => String::new(),
+                };
+                let next = crate::settings_ui::cycle_value(key, &cur);
+                config::update(key, json!(next));
                 self.refresh_cfg_only();
+                match key {
+                    "cf_type" => {
+                        self.needs_hotkey_prefill = true;
+                        crate::hotkey::apply(&self.cfg.cf_type, &self.cfg.cf_hotkey);
+                    }
+                    "outPos" => self.reapply_window_rect(),
+                    _ => {}
+                }
             }
-            SettingsAction::Scale(d) => {
-                let new = (self.cfg.scale + d).clamp(50.0, 120.0);
+            SettingsAction::SetScale(val) => {
+                let new = val.clamp(40.0, 120.0).round();
                 config::update("scale", json!(new));
                 self.cfg.scale = new;
                 self.update_scroll_clamp();
             }
-            SettingsAction::SetPos(p) => {
-                config::update("outPos", json!(p));
-                self.cfg.out_pos = p;
-                self.reapply_window_rect();
+            SettingsAction::SetBlurEffect(v) => {
+                let strength = v.clamp(10, 100);
+                let blur_effect = (100 - strength).clamp(0, 90);
+                config::update("blur_effect", json!(blur_effect));
+                self.cfg.blur_effect = blur_effect;
             }
-            SettingsAction::SetTrigger(t) => {
-                config::update("cf_type", json!(t));
-                self.cfg.cf_type = t;
-                self.needs_hotkey_prefill = true;
-                crate::hotkey::apply(&self.cfg.cf_type, &self.cfg.cf_hotkey);
-            }
-            SettingsAction::SetOutType(v) => {
-                config::update("out_cf_type", json!(v));
-                self.cfg.out_cf_type = v;
-            }
-            SettingsAction::SetCornerSize(s) => {
-                config::update("corner_size", json!(s));
-                self.cfg.corner_size = s;
+            SettingsAction::SetMsEf(v) => {
+                let v = v.clamp(0, 100);
+                config::update("ms_ef", json!(v));
+                self.cfg.ms_ef = v;
             }
             SettingsAction::ToggleHidden => {
                 let v = !self.cfg.show_hidden_file;
@@ -1354,6 +1489,17 @@ impl TidyApp {
                 self.refresh_cfg_only();
                 self.reload_items();
             }
+            SettingsAction::ToggleImgPre => {
+                let v = !self.cfg.imgpre;
+                config::update("imgpre", json!(v));
+                self.refresh_cfg_only();
+                self.reload_items();
+            }
+            SettingsAction::ToggleOfS => {
+                let v = !self.cfg.of_s;
+                config::update("of_s", json!(v));
+                self.cfg.of_s = v;
+            }
             SettingsAction::ToggleFdr => {
                 let v = !self.cfg.fdr;
                 config::update("fdr", json!(v));
@@ -1365,6 +1511,17 @@ impl TidyApp {
                 let ok = win32::set_autostart(v);
                 crate::logging::info("autostart", format!("set {} ok={}", v, ok));
                 self.cfg.auto_start = v;
+            }
+            SettingsAction::ToggleAutoStartPriority => {
+                let cur = self
+                    .cfg
+                    .extra
+                    .get("auto_start_priority")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let v = !cur;
+                config::update("auto_start_priority", json!(v));
+                self.cfg.extra.insert("auto_start_priority".into(), json!(v));
             }
             SettingsAction::ToggleFullscreen => {
                 let v = !self.cfg.full_screen;
@@ -1382,8 +1539,63 @@ impl TidyApp {
                 crate::preview::clear_cache();
                 self.reload_items();
             }
-            SettingsAction::ApplyHotkey => {
-                self.apply_settings_hotkey(cx);
+            SettingsAction::DefaultDirDesktop => {
+                config::update("df_dir", json!("desktop"));
+                config::update("df_dir_name", json!("桌面"));
+                self.refresh_cfg_only();
+                self.dir_stack.clear();
+                self.current_class = "全部".into();
+                self.selected.clear();
+                self.scroll_y = 0.0;
+                self.load_categories();
+                self.reload_items();
+            }
+            SettingsAction::PickDefaultDir => {
+                if let Some(dir) = rfd::FileDialog::new().set_title("选择默认文件夹").pick_folder() {
+                    let path = dir.to_string_lossy().to_string();
+                    let name = dir
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.clone());
+                    config::update("df_dir", json!(path));
+                    config::update("df_dir_name", json!(name));
+                    self.refresh_cfg_only();
+                    self.dir_stack.clear();
+                    self.current_class = "全部".into();
+                    self.selected.clear();
+                    self.scroll_y = 0.0;
+                    self.load_categories();
+                    self.reload_items();
+                }
+            }
+            SettingsAction::PickBackground => {
+                if let Some(file) = rfd::FileDialog::new()
+                    .set_title("选择背景图片")
+                    .add_filter("图片", &["png", "jpg", "jpeg", "bmp", "webp"])
+                    .pick_file()
+                {
+                    let dir = config::data_dir().join("background");
+                    let _ = std::fs::create_dir_all(&dir);
+                    let ext = file
+                        .extension()
+                        .map(|e| e.to_string_lossy().to_string())
+                        .unwrap_or_else(|| "png".into());
+                    let dst = dir.join(format!("bg.{}", ext));
+                    if std::fs::copy(&file, &dst).is_ok() {
+                        let path = dst.to_string_lossy().to_string();
+                        config::update("use_bg", json!(true));
+                        config::update("bg", json!(path));
+                        self.refresh_cfg_only();
+                    }
+                }
+            }
+            SettingsAction::ResetBackground => {
+                config::update("use_bg", json!(false));
+                config::update("bg", json!(""));
+                self.refresh_cfg_only();
+            }
+            SettingsAction::FitWindow => {
+                crate::logging::info("settings", "调整尺寸：可通过缩放比例与全屏模式调整窗口形态");
             }
         }
         cx.notify();

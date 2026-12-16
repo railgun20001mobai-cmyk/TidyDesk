@@ -46,8 +46,13 @@ const ASSETS: &[(&str, &[u8])] = &[
     asset!("imgs/cl.png"),
     asset!("imgs/cl_w.png"),
     asset!("imgs/group.png"),
+    asset!("theme_previews/light.png"),
+    asset!("theme_previews/dark.png"),
+    asset!("theme_previews/3z.png"),
+    asset!("theme_previews/custom.png"),
     asset!("ed_logo.png"),
     asset!("icon.png"),
+    asset!("fonts/fa-solid-900.ttf"),
 ];
 
 impl AssetSource for Assets {

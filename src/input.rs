@@ -32,6 +32,7 @@ pub struct TextInput {
     is_selecting: bool,
     accent: Hsla,
     placeholder_color: Hsla,
+    pub font_size: f32,
 }
 
 impl TextInput {
@@ -48,7 +49,12 @@ impl TextInput {
             is_selecting: false,
             accent: gpui::rgb(0x3498db).into(),
             placeholder_color: gpui::rgb(0x94a3b8).into(),
+            font_size: 14.0,
         }
+    }
+
+    pub fn set_font_size(&mut self, size: f32) {
+        self.font_size = size;
     }
 
     #[allow(dead_code)]
@@ -76,13 +82,21 @@ impl TextInput {
         self.set_text("", window, cx);
     }
 
-    /// 不依赖 Window 的设置文本（打开设置/对话框时用）
+    /// 不依赖 Window 的设置文本（打开设置/对话框时用）；光标停在末尾，不整段选中
     pub fn set_text_silent(&mut self, text: &str, cx: &mut Context<Self>) {
         self.content = text.to_string().into();
-        self.selected_range = 0..self.content.len();
+        self.selected_range = self.content.len()..self.content.len();
         self.selection_reversed = false;
         self.marked_range = None;
         cx.notify();
+    }
+
+    /// 切换输入框占位文案（重命名/分类名等对话框各自不同）
+    pub fn set_placeholder_silent(&mut self, text: &str, cx: &mut Context<Self>) {
+        if self.placeholder.as_ref() != text {
+            self.placeholder = text.to_string().into();
+            cx.notify();
+        }
     }
 
     #[allow(dead_code)]
@@ -689,8 +703,8 @@ impl Render for TextInput {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
-            .line_height(px(22.))
-            .text_size(px(14.))
+            .line_height(px(self.font_size * 1.4))
+            .text_size(px(self.font_size))
             .child(TextElement { input: cx.entity() })
     }
 }

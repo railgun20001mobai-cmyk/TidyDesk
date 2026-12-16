@@ -9,12 +9,20 @@ use crate::app::*;
 use crate::config;
 use crate::files::ItemKind;
 
-pub fn group_view_layout(box_rect: Rect, scroll: f32, count: usize) -> (Rect, Vec<Rect>, f32) {
-    let content = Rect::new(box_rect.x + 22.0, box_rect.y + 58.0, box_rect.w - 44.0, box_rect.h - 58.0 - 20.0);
-    let card_w = 132.0;
-    let card_h = 136.0;
-    let gap = 14.0;
-    let cols = (((content.w + gap) / (card_w + gap)).floor() as usize).max(1);
+pub fn group_view_layout(box_rect: Rect, scroll: f32, count: usize, z: f32) -> (Rect, Vec<Rect>, f32) {
+    let header_h = 54.0 * z;
+    let body_pad = 20.0 * z;
+    let gap = 15.0 * z;
+    let content = Rect::new(
+        box_rect.x + body_pad,
+        box_rect.y + header_h + body_pad,
+        (box_rect.w - body_pad * 2.0).max(10.0),
+        (box_rect.h - header_h - body_pad * 2.0).max(10.0),
+    );
+    let min_w = 120.0 * z;
+    let cols = (((content.w + gap) / (min_w + gap)).floor() as usize).max(1);
+    let card_w = ((content.w - gap * (cols.saturating_sub(1)) as f32) / cols as f32).max(40.0);
+    let card_h = 156.0 * z;
     let rows = (count + cols - 1) / cols;
     let total = if rows == 0 { 0.0 } else { rows as f32 * (card_h + gap) - gap };
     let max_scroll = (total - content.h).max(0.0);
@@ -31,6 +39,15 @@ pub fn group_view_layout(box_rect: Rect, scroll: f32, count: usize) -> (Rect, Ve
         ));
     }
     (content, rects, max_scroll)
+}
+
+/// 分类设置对话框：行高 44z、行间距 10z（对齐原版 .file-selection-item）
+pub fn category_pitch(z: f32) -> f32 {
+    54.0 * z
+}
+
+pub fn category_row_h(z: f32) -> f32 {
+    44.0 * z
 }
 
 impl TidyApp {
@@ -77,7 +94,6 @@ impl TidyApp {
         // 设置里的热键输入框
         if self.settings_open && self.cfg.cf_type == "4" {
             if let Some(r) = self.hotkey_input_rect(&layout) {
-                let r = Rect::new(r.x, r.y - self.settings_scroll, r.w, r.h);
                 if r.contains(x, y) {
                     return;
                 }
@@ -126,6 +142,26 @@ impl TidyApp {
         // 内容区
         if layout.content.contains(x, y) {
             if let Some(v) = self.hit_item(x, y, &layout) {
+                // 点星标只切换标星状态，不触发选中/打开（原版 cl_e.onclick stopPropagation）
+                if let Some(item) = self.item_at_visible(v).cloned() {
+                    if !item.is_group {
+                        if let Some(pos) = self.display_order().iter().position(|&x| x == v) {
+                            if let Some(rect) = layout.item_rects.get(pos).copied() {
+                                let hit = item_star_rect(self.view, rect, layout.z);
+                                let padded = Rect::new(
+                                    hit.x - 3.0 * layout.z,
+                                    hit.y - 3.0 * layout.z,
+                                    hit.w + 6.0 * layout.z,
+                                    hit.h + 6.0 * layout.z,
+                                );
+                                if padded.contains(x, y) {
+                                    self.set_starred(&item.file_path, !item.starred, cx);
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
                 self.start_item_press(v, x, y, &ev.modifiers, window, cx);
             } else if ev.modifiers.shift {
                 self.marquee = Some(MarqueeState { start: (x, y), current: (x, y) });
@@ -316,22 +352,56 @@ impl TidyApp {
         }
 
         // 悬浮状态
+        let z = layout.z;
         let mut hover: Option<HoverState> = None;
-        if let Some(menu) = &self.menu {
-            if menu.menu_rect.contains(x, y) {
-                let row_h = 32.0;
-                let idx = ((y - (menu.menu_rect.y + 5.0)) / row_h).floor() as i32;
-                if idx >= 0 && (idx as usize) < menu.items.len() {
-                    hover = Some(HoverState::Menu(idx as usize));
+        let mut new_sub_parent: Option<usize> = self.submenu_parent;
+        if let Some(menu) = self.menu.clone() {
+            let row_h = menu_row_h(z);
+            let mr = menu.menu_rect;
+            let mut sub_hit: Option<usize> = None;
+            if let Some(pi) = self.submenu_parent {
+                if let Some(sr) = submenu_rect(mr, &menu.items, pi, self.view_w, self.view_h, z) {
+                    if sr.contains(x, y) {
+                        let j = ((y - sr.y) / row_h).floor() as i32;
+                        if j >= 0 && (j as usize) < menu.items[pi].submenu.len() {
+                            sub_hit = Some(j as usize);
+                        }
+                    } else if !mr.contains(x, y) {
+                        new_sub_parent = None;
+                    }
+                } else {
+                    new_sub_parent = None;
                 }
             }
+            if let Some(j) = sub_hit {
+                hover = Some(HoverState::SubMenu(j));
+            } else if mr.contains(x, y) {
+                let idx = ((y - mr.y) / row_h).floor() as i32;
+                if idx >= 0 && (idx as usize) < menu.items.len() {
+                    let i = idx as usize;
+                    if !menu.items[i].submenu.is_empty() {
+                        new_sub_parent = Some(i);
+                    } else {
+                        new_sub_parent = None;
+                    }
+                    hover = Some(HoverState::Menu(i));
+                } else {
+                    new_sub_parent = None;
+                }
+            } else {
+                new_sub_parent = None;
+            }
+        }
+        if self.submenu_parent != new_sub_parent {
+            self.submenu_parent = new_sub_parent;
+            cx.notify();
         }
         if hover.is_none() && self.dialog.is_some() {
             let dlg = self.dialog.as_ref().unwrap();
-            let ui = dialog_ui(&dlg.kind, self.view_w, self.view_h);
-            if matches!(dlg.kind, DialogKind::GroupView { .. }) {
-                if let DialogKind::GroupView { scroll, items, .. } = &dlg.kind {
-                    let (_, rects, _) = group_view_layout(ui.box_rect, *scroll, items.len());
+            let ui = dialog_ui(&dlg.kind, self.view_w, self.view_h, z);
+            match &dlg.kind {
+                DialogKind::GroupView { scroll, items, .. } => {
+                    let (_, rects, _) = group_view_layout(ui.box_rect, *scroll, items.len(), z);
                     for (i, r) in rects.iter().enumerate() {
                         if r.contains(x, y) {
                             hover = Some(HoverState::DialogRow(i));
@@ -339,31 +409,39 @@ impl TidyApp {
                         }
                     }
                 }
-            } else if let DialogKind::NewCategory { selected, scroll } | DialogKind::EditCategory { selected, scroll, .. } = &dlg.kind {
-                if let Some(list) = ui.list {
-                    for (i, (path, _, _, _)) in category_dialog_rows(self, selected, *scroll, list).iter().enumerate() {
+                DialogKind::NewCategory { scroll, .. } | DialogKind::EditCategory { scroll, .. } => {
+                    if let Some(list) = ui.list {
                         if list.contains(x, y) {
-                            let y_rel = y - list.y + *scroll;
-                            let row = (y_rel / 30.0).floor() as usize;
-                            if row < i || row == i {
-                                let _ = path;
+                            let pitch = category_pitch(z);
+                            let row_h = category_row_h(z);
+                            let rel = y - list.y + *scroll;
+                            let row = (rel / pitch).floor().max(0.0) as usize;
+                            if rel - row as f32 * pitch <= row_h {
+                                hover = Some(HoverState::DialogRow(row));
                             }
                         }
                     }
-                    let y_rel = y - list.y + *scroll;
-                    let row = (y_rel / 30.0).floor() as usize;
-                    if y >= list.y && y <= list.bottom() {
-                        hover = Some(HoverState::DialogRow(row));
+                    if hover.is_none() {
+                        if ui.cancel.contains(x, y) {
+                            hover = Some(HoverState::DialogButton("cancel"));
+                        } else if ui.confirm.contains(x, y) {
+                            hover = Some(HoverState::DialogButton("confirm"));
+                        } else if ui.delete.map(|r| r.contains(x, y)).unwrap_or(false) {
+                            hover = Some(HoverState::DialogButton("delete"));
+                        }
                     }
                 }
-            } else if ui.cancel.contains(x, y) {
-                hover = Some(HoverState::DialogButton("cancel"));
-            } else if ui.confirm.contains(x, y) {
-                hover = Some(HoverState::DialogButton("confirm"));
-            } else if ui.secondary.map(|r| r.contains(x, y)).unwrap_or(false) {
-                hover = Some(HoverState::DialogButton("secondary"));
-            } else if ui.close.map(|r| r.contains(x, y)).unwrap_or(false) {
-                hover = Some(HoverState::DialogButton("close"));
+                _ => {
+                    if ui.cancel.contains(x, y) {
+                        hover = Some(HoverState::DialogButton("cancel"));
+                    } else if ui.confirm.contains(x, y) {
+                        hover = Some(HoverState::DialogButton("confirm"));
+                    } else if ui.secondary.map(|r| r.contains(x, y)).unwrap_or(false) {
+                        hover = Some(HoverState::DialogButton("secondary"));
+                    } else if ui.close.map(|r| r.contains(x, y)).unwrap_or(false) {
+                        hover = Some(HoverState::DialogButton("close"));
+                    }
+                }
             }
         }
         if hover.is_none() && self.settings_open {
@@ -426,17 +504,20 @@ impl TidyApp {
         let layout = self.compute_layout(self.view_w, self.view_h);
 
         // 对话框滚动
+        let z = layout.z;
+        let down = -dy;
         if let Some(d) = self.dialog.as_mut() {
-            let ui = dialog_ui(&d.kind, self.view_w, self.view_h);
+            let ui = dialog_ui(&d.kind, self.view_w, self.view_h, z);
             match &mut d.kind {
                 DialogKind::GroupView { scroll, items, .. } => {
-                    let (_, _, max) = group_view_layout(ui.box_rect, *scroll, items.len());
-                    *scroll = (*scroll + dy).clamp(0.0, max);
+                    let (_, _, max) = group_view_layout(ui.box_rect, *scroll, items.len(), z);
+                    *scroll = (*scroll + down).clamp(0.0, max);
                 }
                 DialogKind::NewCategory { scroll, .. } | DialogKind::EditCategory { scroll, .. } => {
                     if let Some(list) = ui.list {
-                        let max = (self.items.len() as f32 * 30.0 - list.h).max(0.0);
-                        *scroll = (*scroll + dy).clamp(0.0, max);
+                        let total = self.items.len() as f32 * category_pitch(z) - 10.0 * z;
+                        let max = (total - list.h).max(0.0);
+                        *scroll = (*scroll + down).clamp(0.0, max);
                     }
                 }
                 _ => return,
@@ -455,8 +536,7 @@ impl TidyApp {
         if self.menu.is_some() || self.settings_open {
             return;
         }
-        // gpui 的滚轮增量：向下滚为负值；统一成「向下滚为正」
-        let down = -dy;
+        // gpui 的滚轮增量：向下滚为负值；统一成「向下滚为正」（down 已在上方计算）
         if layout.sidebar.contains(x, y) {
             let mut names: Vec<String> = vec!["全部".into()];
             names.extend(self.categories.iter().map(|(n, _)| n.clone()));
@@ -482,6 +562,7 @@ impl TidyApp {
         let mods = ev.keystroke.modifiers;
         if key == "escape" {
             if self.menu.take().is_some() {
+                self.submenu_parent = None;
                 cx.notify();
                 return;
             }
@@ -687,10 +768,10 @@ impl TidyApp {
         if self.dialog.is_some() {
             // 组视图里的条目右键菜单
             if let Some(d) = self.dialog.clone() {
-                let ui = dialog_ui(&d.kind, self.view_w, self.view_h);
+                let ui = dialog_ui(&d.kind, self.view_w, self.view_h, layout.z);
                 let mut hit_path: Option<String> = None;
                 if let DialogKind::GroupView { items, scroll, .. } = &d.kind {
-                    let (content, rects, _) = group_view_layout(ui.box_rect, *scroll, items.len());
+                    let (content, rects, _) = group_view_layout(ui.box_rect, *scroll, items.len(), layout.z);
                     if content.contains(x, y) {
                         for (i, r) in rects.iter().enumerate() {
                             if r.contains(x, y) && i < items.len() {
@@ -715,22 +796,28 @@ impl TidyApp {
         }
         if self.menu.is_some() {
             self.menu = None;
+            self.submenu_parent = None;
         }
         for (name, r) in layout.category_rows.clone() {
             if r.contains(x, y) {
-                self.open_category_menu(name, (x, y), cx);
+                // 原版分类按钮右键 = 直接打开“分类设置”对话框（「全部」不可编辑）
+                if name != "全部" {
+                    self.open_edit_category_dialog(&name, cx);
+                }
                 return;
             }
         }
+        if layout.add_cat.contains(x, y) {
+            return;
+        }
+        if layout.sidebar.contains(x, y) {
+            // 原版左侧栏空白处（box1）也属于空白区右键菜单
+            self.open_blank_menu((x, y), cx);
+            return;
+        }
         if layout.content.contains(x, y) {
             if let Some(v) = self.hit_item(x, y, layout) {
-                let path = self.item_at_visible(v).map(|i| i.file_path.clone());
-                if let Some(path) = path {
-                    if !self.selected.contains(&path) {
-                        self.selected.clear();
-                        self.selected.insert(path);
-                    }
-                }
+                // 原版右键不会给条目打多选高亮（仅记录 selectedFile 用于菜单操作）
                 self.open_item_menu(v, (x, y), cx);
             } else {
                 self.open_blank_menu((x, y), cx);
@@ -740,16 +827,43 @@ impl TidyApp {
 
     fn handle_menu_click(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
         let Some(menu) = self.menu.clone() else { return };
+        let z = (self.cfg.scale as f32 / 100.0).clamp(0.5, 1.3);
+        let row_h = menu_row_h(z);
+        // 先判子菜单
+        if let Some(pi) = self.submenu_parent {
+            if let Some(sr) = submenu_rect(menu.menu_rect, &menu.items, pi, self.view_w, self.view_h, z) {
+                if sr.contains(x, y) {
+                    let j = ((y - sr.y) / row_h).floor() as i32;
+                    if j >= 0 && (j as usize) < menu.items[pi].submenu.len() {
+                        let sub_item = menu.items[pi].submenu[j as usize].clone();
+                        if !sub_item.disabled {
+                            self.submenu_parent = None;
+                            self.execute_menu_action(sub_item.action, cx);
+                        }
+                    } else {
+                        self.menu = None;
+                        self.submenu_parent = None;
+                        cx.notify();
+                    }
+                    return;
+                }
+            }
+        }
         if menu.menu_rect.contains(x, y) {
-            let idx = ((y - (menu.menu_rect.y + 5.0)) / 32.0).floor() as i32;
+            let idx = ((y - menu.menu_rect.y) / row_h).floor() as i32;
             if idx >= 0 && (idx as usize) < menu.items.len() {
                 let item = menu.items[idx as usize].clone();
-                if !item.disabled {
+                if !item.submenu.is_empty() {
+                    self.submenu_parent = Some(idx as usize);
+                    cx.notify();
+                } else if !item.disabled {
+                    self.submenu_parent = None;
                     self.execute_menu_action(item.action, cx);
                 }
             }
         } else {
             self.menu = None;
+            self.submenu_parent = None;
             cx.notify();
         }
     }
@@ -763,40 +877,27 @@ impl TidyApp {
         cx: &mut Context<Self>,
     ) {
         let Some(dlg) = self.dialog.clone() else { return };
-        let ui = dialog_ui(&dlg.kind, self.view_w, self.view_h);
+        let z = layout.z;
+        let ui = dialog_ui(&dlg.kind, self.view_w, self.view_h, z);
         match &dlg.kind {
             DialogKind::GroupView { scroll, items, .. } => {
-                if ui.close.map(|r| r.contains(x, y)).unwrap_or(false) {
+                if ui.close.map(|r| r.contains(x, y)).unwrap_or(false) || !ui.box_rect.contains(x, y) {
                     self.close_dialog(window, cx);
                     return;
                 }
-                if !ui.box_rect.contains(x, y) {
-                    self.close_dialog(window, cx);
-                    return;
-                }
-                let (content, rects, _) = group_view_layout(ui.box_rect, *scroll, items.len());
+                let (content, rects, _) = group_view_layout(ui.box_rect, *scroll, items.len(), z);
                 if content.contains(x, y) {
                     for (i, r) in rects.iter().enumerate() {
                         if r.contains(x, y) && i < items.len() {
-                            if let Some(d) = self.dialog.as_mut() {
-                                if let DialogKind::GroupView { selected, .. } = &mut d.kind {
-                                    *selected = Some(items[i].file_path.clone());
-                                }
-                            }
-                            if let Some(d) = self.dialog.as_mut() {
-                                if let DialogKind::GroupView { selected, .. } = &mut d.kind {
-                                    let path = items[i].file_path.clone();
-                                    let is_dir = items[i].kind == ItemKind::Dir;
-                                    let _ = selected;
-                                    self.open_path_direct(&path, is_dir, cx);
-                                }
-                            }
+                            let path = items[i].file_path.clone();
+                            let is_dir = items[i].kind == ItemKind::Dir;
+                            self.open_path_direct(&path, is_dir, cx);
                             return;
                         }
                     }
                 }
             }
-            DialogKind::Rename { .. } | DialogKind::GroupRename { .. } => {
+            DialogKind::Rename { .. } | DialogKind::GroupRename { .. } | DialogKind::NewGroup => {
                 if let Some(input) = ui.input {
                     if input.contains(x, y) {
                         return;
@@ -807,7 +908,24 @@ impl TidyApp {
                 } else if ui.confirm.contains(x, y) {
                     self.confirm_dialog(window, cx);
                 }
-                let _ = layout;
+            }
+            DialogKind::NewFile { .. } => {
+                if let Some(input) = ui.input {
+                    if input.contains(x, y) {
+                        if let Some(d) = self.dialog.as_mut() {
+                            if let DialogKind::NewFile { kind } = &mut d.kind {
+                                *kind = crate::actions::next_new_file_kind(*kind);
+                            }
+                        }
+                        cx.notify();
+                        return;
+                    }
+                }
+                if ui.cancel.contains(x, y) {
+                    self.close_dialog(window, cx);
+                } else if ui.confirm.contains(x, y) {
+                    self.confirm_dialog(window, cx);
+                }
             }
             DialogKind::DeleteFile { .. } => {
                 if ui.cancel.contains(x, y) {
@@ -818,14 +936,19 @@ impl TidyApp {
                     self.confirm_delete_file(false, window, cx);
                 }
             }
-            DialogKind::ConfirmDeleteGroup { .. } | DialogKind::ConfirmDeleteCategory { .. } => {
+            DialogKind::ConfirmDeleteGroup { .. } => {
                 if ui.cancel.contains(x, y) {
                     self.close_dialog(window, cx);
                 } else if ui.confirm.contains(x, y) {
                     self.confirm_dialog(window, cx);
                 }
             }
-            DialogKind::NewCategory { .. } | DialogKind::EditCategory { .. } => {
+            DialogKind::NewCategory { selected, scroll }
+            | DialogKind::EditCategory { selected, scroll, .. } => {
+                if !ui.box_rect.contains(x, y) {
+                    self.close_dialog(window, cx);
+                    return;
+                }
                 if let Some(input) = ui.input {
                     if input.contains(x, y) {
                         return;
@@ -839,34 +962,45 @@ impl TidyApp {
                     self.confirm_dialog(window, cx);
                     return;
                 }
+                if let Some(del) = ui.delete {
+                    if del.contains(x, y) {
+                        if let DialogKind::EditCategory { original, .. } = &dlg.kind {
+                            let name = original.clone();
+                            self.delete_category_by_name(&name);
+                            self.dialog = None;
+                            self.dialog_error = None;
+                            self.reload_items();
+                            window.focus(&self.focus_handle, cx);
+                            cx.notify();
+                        }
+                        return;
+                    }
+                }
                 if let Some(list) = ui.list {
                     if list.contains(x, y) {
-                        let row = ((y - list.y + match &dlg.kind {
-                            DialogKind::NewCategory { scroll, .. } | DialogKind::EditCategory { scroll, .. } => *scroll,
-                            _ => 0.0,
-                        }) / 30.0)
-                            .floor() as usize;
-                        let items = match &dlg.kind {
-                            DialogKind::NewCategory { selected, scroll } | DialogKind::EditCategory { selected, scroll, .. } => {
-                                category_dialog_rows(self, selected, *scroll, list)
-                            }
-                            _ => Vec::new(),
-                        };
-                        if let Some((path, _, _, _)) = items.get(row) {
-                            let path = path.clone();
-                            if let Some(d) = self.dialog.as_mut() {
-                                match &mut d.kind {
-                                    DialogKind::NewCategory { selected, .. } | DialogKind::EditCategory { selected, .. } => {
-                                        if selected.contains(&path) {
-                                            selected.remove(&path);
-                                        } else {
-                                            selected.insert(path);
+                        let pitch = category_pitch(z);
+                        let row_h = category_row_h(z);
+                        let rel = y - list.y + *scroll;
+                        let row = (rel / pitch).floor().max(0.0) as usize;
+                        if rel - row as f32 * pitch <= row_h {
+                            let rows = category_dialog_rows(self, selected, *scroll, list, z);
+                            if let Some((path, _, _, _)) = rows.get(row) {
+                                let path = path.clone();
+                                if let Some(d) = self.dialog.as_mut() {
+                                    match &mut d.kind {
+                                        DialogKind::NewCategory { selected, .. }
+                                        | DialogKind::EditCategory { selected, .. } => {
+                                            if selected.contains(&path) {
+                                                selected.remove(&path);
+                                            } else {
+                                                selected.insert(path);
+                                            }
                                         }
+                                        _ => {}
                                     }
-                                    _ => {}
                                 }
+                                cx.notify();
                             }
-                            cx.notify();
                         }
                     }
                 }
@@ -876,64 +1010,10 @@ impl TidyApp {
     }
 
     fn handle_settings_click(&mut self, x: f32, y: f32, layout: &Layout, cx: &mut Context<Self>) -> bool {
-        let panel = layout.settings_panel;
-        if !panel.contains(x, y) {
-            return false;
-        }
-        let close_rect = Rect::new(panel.right() - 38.0, panel.y + 12.0, 26.0, 26.0);
-        if close_rect.contains(x, y) {
-            self.apply_settings_action(SettingsAction::Close, cx);
-            return true;
-        }
-        if let Some(r) = self.hotkey_input_rect(layout) {
-            let r = Rect::new(r.x, r.y - self.settings_scroll, r.w, r.h);
-            if r.contains(x, y) {
-                return true;
-            }
-        }
-        let scroll = self.settings_scroll;
-        for w in &layout.settings_widgets {
-            for (r, _label, action, _active) in &w.chips {
-                let rr = Rect::new(r.x, r.y - scroll, r.w, r.h);
-                if rr.contains(x, y) {
-                    let action = action.clone();
-                    self.apply_settings_action(action, cx);
-                    return true;
-                }
-            }
-            let wr = Rect::new(w.rect.x, w.rect.y - scroll, w.rect.w, w.rect.h);
-            match &w.kind {
-                SettingsWidgetKind::Toggle { action, .. } => {
-                    if wr.contains(x, y) {
-                        let action = action.clone();
-                        self.apply_settings_action(action, cx);
-                        return true;
-                    }
-                }
-                SettingsWidgetKind::Button { action, .. } => {
-                    if wr.contains(x, y) {
-                        let action = action.clone();
-                        self.apply_settings_action(action, cx);
-                        return true;
-                    }
-                }
-                _ => {}
-            }
-        }
-        true
+        self.handle_settings_modal_click(x, y, layout, cx)
     }
 
     pub fn hotkey_input_rect(&self, layout: &Layout) -> Option<Rect> {
-        if self.cfg.cf_type != "4" {
-            return None;
-        }
-        for w in &layout.settings_widgets {
-            if let SettingsWidgetKind::InputRow { label } = &w.kind {
-                if label == "组合热键" {
-                    return Some(Rect::new(w.rect.x + 78.0, w.rect.y + 2.0, 170.0, 28.0));
-                }
-            }
-        }
-        None
+        self.hotkey_input_rect_modal(layout)
     }
 }

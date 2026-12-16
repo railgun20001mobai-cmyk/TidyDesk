@@ -15,6 +15,7 @@ mod logging;
 mod order;
 mod preview;
 mod render;
+mod settings_ui;
 mod theme;
 mod tray;
 mod win32;
@@ -61,6 +62,12 @@ fn main() {
         || std::env::var("TIDYDESK_SHOW").ok().as_deref() == Some("1");
 
     application().with_assets(Assets {}).run(move |cx: &mut App| {
+        // 注册内嵌的 FontAwesome Solid 字体，用于菜单/对话框/头部图标（与原版网页图标一致）
+        if let Err(e) = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(
+            &include_bytes!("../assets/fonts/fa-solid-900.ttf")[..],
+        )]) {
+            logging::error("font", format!("注册 FontAwesome 失败: {e:?}"));
+        }
         cx.bind_keys([
             KeyBinding::new("backspace", crate::input::Backspace, None),
             KeyBinding::new("delete", crate::input::Delete, None),

@@ -11,13 +11,6 @@ use crate::input::TextInput;
 use crate::theme::{self, Palette};
 use crate::win32;
 
-pub const PAD: f32 = 18.0;
-pub const HEADER_H: f32 = 56.0;
-pub const SIDEBAR_W: f32 = 118.0;
-pub const GAP: f32 = 14.0;
-pub const CAT_ROW_H: f32 = 34.0;
-pub const CAT_GAP: f32 = 4.0;
-
 static SLIDE_GEN: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -64,12 +57,15 @@ pub enum ViewMode {
 pub struct Layout {
     pub w: f32,
     pub h: f32,
-    pub header: Rect,
+    pub z: f32,
+    pub pad: f32,
+    pub divider_y: f32,
     pub clock: Rect,
     pub back: Rect,
     pub search: Rect,
     pub view_btn: Rect,
     pub settings_btn: Rect,
+    pub crumb_box: Rect,
     pub crumbs: [(Rect, usize); 4],
     pub crumb_count: usize,
     #[allow(dead_code)]
@@ -103,6 +99,20 @@ impl Layout {
     }
 }
 
+/// 条目星标图标的可点击区域（渲染与命中测试共用，对齐原版 .file-cl / .file-list-cl）
+pub fn item_star_rect(view: ViewMode, rect: Rect, z: f32) -> Rect {
+    match view {
+        ViewMode::Grid => {
+            let s = rect.w * 0.10;
+            Rect::new(rect.x + 10.0 * z, rect.y + 10.0 * z, s, s)
+        }
+        ViewMode::List => {
+            let s = ((rect.w / z - 44.0).max(0.0) * 0.011 * z).max(8.0 * z);
+            Rect::new(rect.x + 22.0 * z, rect.y + (rect.h - s) * 0.5, s, s)
+        }
+    }
+}
+
 #[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuAction {
@@ -112,7 +122,6 @@ pub enum MenuAction {
     Rename,
     CustomIcon,
     RestoreIcon,
-    Star(bool),
     AddToGroup(String),
     OpenGroup(String),
     RenameGroup(String),
@@ -122,9 +131,6 @@ pub enum MenuAction {
     NewGroup,
     Paste,
     DeleteFile { path: String, name: String },
-    DeleteCategory(String),
-    EditCategory(String),
-    MoveCategory { name: String, dir: i32 },
     Close,
 }
 
@@ -132,9 +138,9 @@ pub enum MenuAction {
 pub struct MenuItemDef {
     pub label: String,
     pub action: MenuAction,
-    pub danger: bool,
-    pub separator_before: bool,
     pub disabled: bool,
+    /// 子菜单项（如“添加到组”）；空表示没有子菜单
+    pub submenu: Vec<MenuItemDef>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,7 +148,6 @@ pub enum MenuTarget {
     Blank,
     Item(usize),
     GroupViewItem(String),
-    Category(String),
 }
 
 #[derive(Clone, Debug)]
@@ -160,10 +165,11 @@ pub enum DialogKind {
     Rename { path: String, is_group: bool },
     DeleteFile { path: String, name: String },
     ConfirmDeleteGroup { gid: String, name: String },
-    ConfirmDeleteCategory { name: String },
     NewCategory { selected: HashSet<String>, scroll: f32 },
     EditCategory { original: String, selected: HashSet<String>, scroll: f32 },
     GroupRename { gid: String },
+    NewGroup,
+    NewFile { kind: files::NewFileKind },
     GroupView { gid: String, name: String, scroll: f32, selected: Option<String>, items: Vec<FileItem> },
     About,
 }
@@ -181,38 +187,62 @@ impl DialogState {
                 | DialogKind::NewCategory { .. }
                 | DialogKind::EditCategory { .. }
                 | DialogKind::GroupRename { .. }
+                | DialogKind::NewGroup
         )
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SliderKind {
+    Scale,
+    BlurEffect,
+    MsEf,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SettingsAction {
-    SetTheme(String),
-    SetView(String),
-    Scale(f64),
-    SetPos(String),
-    SetTrigger(String),
-    SetOutType(String),
-    SetCornerSize(String),
-    ToggleHidden,
-    ToggleSysApps,
-    ToggleFdr,
     ToggleAutoStart,
+    ToggleAutoStartPriority,
     ToggleFullscreen,
+    ToggleFdr,
+    ToggleSysApps,
+    ToggleHidden,
+    ToggleImgPre,
+    ToggleOfS,
+    CycleSelect(&'static str),
+    SetScale(f64),
+    SetBlurEffect(i64),
+    SetMsEf(i64),
     ToggleBlur,
     ClearCache,
-    ApplyHotkey,
+    DefaultDirDesktop,
+    PickDefaultDir,
+    SetTheme(String),
+    PickBackground,
+    ResetBackground,
+    FitWindow,
     Close,
 }
 
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub enum SettingsWidgetKind {
+    Toggle {
+        label: String,
+        on: bool,
+        action: SettingsAction,
+        extra: Option<(String, bool, SettingsAction)>,
+    },
+    Select { label: String, value: String, action: SettingsAction },
+    Slider { label: String, value: f32, min: f32, max: f32, kind: SliderKind },
+    Button { label: String, action: SettingsAction, danger: bool, full_width: bool },
+    Chips { label: String },
+    ThemeCards { current: String },
+    Heading { text: String },
+    Note { text: String },
+    Version { text: String },
     Section(String),
-    Chips { label: String, chips: Vec<(String, SettingsAction, bool)> },
-    Toggle { label: String, on: bool, action: SettingsAction },
     InputRow { label: String },
-    Button { label: String, action: SettingsAction, danger: bool },
     Text(String),
 }
 
@@ -304,6 +334,8 @@ pub struct TidyApp {
     pub needs_hotkey_prefill: bool,
     pub show_pending: bool,
     pub applied_blur: Option<bool>,
+    /// 当前展开子菜单的主菜单项下标
+    pub submenu_parent: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -311,6 +343,7 @@ pub enum HoverState {
     Item(usize),
     Category(String),
     Menu(usize),
+    SubMenu(usize),
     Header(&'static str),
     Setting(usize),
     DialogRow(usize),
@@ -434,6 +467,51 @@ pub fn text_width(s: &str, size: f32) -> f32 {
     w
 }
 
+// ===== 右键菜单度量（渲染与命中共用） =====
+
+pub fn menu_row_h(z: f32) -> f32 {
+    44.0 * z
+}
+
+pub fn menu_width(items: &[MenuItemDef], z: f32) -> f32 {
+    let font = 16.0 * z;
+    let mut w: f32 = 180.0 * z;
+    for it in items {
+        // padding 20z*2 + 图标 20z + 间距 10z + 文本 + （子菜单箭头 10z + 8z）
+        let mut iw = 40.0 * z + 20.0 * z + 10.0 * z + text_width(&it.label, font);
+        if !it.submenu.is_empty() {
+            iw += 18.0 * z;
+        }
+        w = w.max(iw + 8.0 * z);
+    }
+    w.ceil()
+}
+
+/// 子菜单矩形：默认在主菜单右侧，超出窗口则放左侧；垂直方向随父项并对窗口夹取
+pub fn submenu_rect(
+    menu_rect: Rect,
+    items: &[MenuItemDef],
+    parent: usize,
+    w: f32,
+    h: f32,
+    z: f32,
+) -> Option<Rect> {
+    let sub = items.get(parent)?.submenu.as_slice();
+    if sub.is_empty() {
+        return None;
+    }
+    let sw = menu_width(sub, z);
+    let row_h = menu_row_h(z);
+    let sh = sub.len() as f32 * row_h;
+    let mut x = menu_rect.right();
+    if x + sw > w {
+        x = (menu_rect.x - sw).max(0.0);
+    }
+    let y = (menu_rect.y + parent as f32 * row_h).min((h - sh).max(0.0)).max(0.0);
+    let _ = items;
+    Some(Rect::new(x, y, sw, sh))
+}
+
 fn slide_thread(hwnd: isize, from: (i32, i32), to: (i32, i32), dur_ms: u64, exit: bool, gen: u64) {
     let t0 = Instant::now();
     loop {
@@ -502,7 +580,7 @@ impl TidyApp {
             page_in: None,
             page_dir: 1.0,
             pending_page_class: None,
-            clock: win32::clock_str(),
+            clock: win32::clock_full_str(),
             clock_sec: 0,
             view_w: 1000.0,
             view_h: 560.0,
@@ -520,6 +598,7 @@ impl TidyApp {
             needs_hotkey_prefill: false,
             show_pending: false,
             applied_blur: None,
+            submenu_parent: None,
         };
 
         app.reload_all();
@@ -589,6 +668,9 @@ impl TidyApp {
             dirty = true;
         }
 
+        // 1.5 输入框字号随缩放同步
+        self.sync_input_fonts(cx);
+
         // 2. 时钟（每秒）
         let now_sec = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -596,7 +678,7 @@ impl TidyApp {
             .unwrap_or(0);
         if now_sec != self.clock_sec {
             self.clock_sec = now_sec;
-            let c = win32::clock_str();
+            let c = win32::clock_full_str();
             if c != self.clock {
                 self.clock = c;
                 dirty = true;
@@ -804,18 +886,36 @@ impl TidyApp {
 
     /// 把当前窗口尺寸与配置计算成布局；同时计算菜单/设置/对话框几何。
     pub fn compute_layout(&self, w: f32, h: f32) -> Layout {
-        let header = Rect::new(PAD, PAD, (w - PAD * 2.0).max(10.0), HEADER_H);
-        let clock = Rect::new(header.x + 4.0, header.y, 84.0, header.h);
-        let settings_btn = Rect::new(header.right() - 34.0, header.y + 11.0, 34.0, 34.0);
-        let view_btn = Rect::new(settings_btn.x - 8.0 - 34.0, header.y + 11.0, 34.0, 34.0);
-        let search_w = 200.0_f32.min((header.w * 0.32).max(120.0));
-        let search = Rect::new(view_btn.x - 10.0 - search_w, header.y + 12.0, search_w, 32.0);
-        let back = Rect::new(clock.right() + 6.0, header.y + 12.0, 32.0, 32.0);
+        // 与 easyDesktop 的 `body.style.zoom = scale/100` 对齐：所有尺寸按 z 缩放
+        // 水平留白 = body padding 20px + .container padding 20px（共 40px）；
+        // 垂直方向 #main 顶部与底部分别是 20px，因此上下用 20px。
+        let z = (self.cfg.scale as f32 / 100.0).clamp(0.5, 1.3);
+        let pad = 40.0 * z;
+        let pad_y = 20.0 * z;
+        let hdr_y = 20.0 * z;
+        let control_h = 33.0 * z;
+
+        // 时钟：24z 图标 + 12z 间距 + 16z 文本
+        let clock_text_w = text_width(&self.clock, 16.0 * z);
+        let clock_w = 24.0 * z + 12.0 * z + clock_text_w;
+        let clock = Rect::new(pad, hdr_y, clock_w, control_h);
+
+        let btn_w = 38.0 * z;
+        let settings_btn = Rect::new(w - pad - btn_w, hdr_y, btn_w, control_h);
+        let view_btn = Rect::new(settings_btn.x - 8.0 * z - btn_w, hdr_y, btn_w, control_h);
+
+        let path_x = clock.right() + 20.0 * z;
+        let path_right = view_btn.x - 20.0 * z;
+        let path_w = (path_right - path_x).max(120.0 * z);
+        let search_w = (path_w * 0.30).max(110.0 * z);
+        let search = Rect::new(path_right - search_w, hdr_y, search_w, control_h);
+        let back = Rect::new(path_x, hdr_y, 32.0 * z, control_h);
+        let crumb_box_x = back.right() + 10.0 * z;
+        let crumb_box_w = (search.x - 10.0 * z - crumb_box_x).max(30.0 * z);
+        let crumb_box = Rect::new(crumb_box_x, hdr_y, crumb_box_w, control_h);
 
         // 面包屑
         let mut crumbs = [(Rect::default(), 0usize); 4];
-        let crumb_area_x = back.right() + 6.0;
-        let crumb_area_w = (search.x - 8.0 - crumb_area_x).max(0.0);
         let parts: Vec<String> = {
             let mut p = vec!["桌面".to_string()];
             for d in &self.dir_stack {
@@ -828,53 +928,64 @@ impl TidyApp {
             }
             p
         };
-        let mut cx_pos = crumb_area_x;
+        let mut cx_pos = crumb_box.x + 12.0 * z;
         let mut crumb_count = 0usize;
-        let fs = 13.0;
+        let fs = 14.0 * z;
+        let crumb_h = 20.0 * z;
+        let crumb_y = hdr_y + (control_h - crumb_h) * 0.5;
         for (i, part) in parts.iter().enumerate().take(4) {
-            let tw = text_width(part, fs).min(140.0) + 10.0;
-            if cx_pos + tw > crumb_area_x + crumb_area_w {
+            let tw = (text_width(part, fs) + 12.0 * z).min(crumb_box.right() - 6.0 * z - cx_pos);
+            if tw < 12.0 * z {
                 break;
             }
-            crumbs[crumb_count] = (Rect::new(cx_pos, header.y + 12.0, tw, 32.0), i);
+            crumbs[crumb_count] = (Rect::new(cx_pos, crumb_y, tw, crumb_h), i);
             crumb_count += 1;
-            cx_pos += tw + 10.0;
-            if cx_pos > crumb_area_x + crumb_area_w {
+            let step = tw + 16.0 * z;
+            if cx_pos + step + 20.0 * z > crumb_box.right() - 4.0 * z {
                 break;
             }
+            cx_pos += step;
         }
 
-        let body_y = header.bottom() + 12.0;
-        let sidebar = Rect::new(PAD, body_y, SIDEBAR_W, (h - body_y - PAD).max(60.0));
+        let divider_y = hdr_y + control_h + 10.0 * z;
+        let body_y = divider_y + 1.0 + 15.0 * z;
+        let sidebar = Rect::new(pad, body_y, 152.0 * z, (h - body_y - pad_y).max(60.0));
+        let inner_x = sidebar.x;
+        let inner_w = (sidebar.w - 12.0 * z).max(20.0);
+        let row_h = 40.0 * z;
+        let row_gap = 2.0 * z;
         let mut category_rows = Vec::new();
-        let mut cy = sidebar.y + 4.0;
+        let mut cy = sidebar.y + 2.0 * z;
         let rows: Vec<(String, usize)> = {
             let mut r = vec![("全部".to_string(), 0usize)];
             r.extend(self.categories.iter().cloned());
             r
         };
         for (name, _cnt) in rows {
-            if cy + CAT_ROW_H > sidebar.bottom() - 40.0 {
+            if cy + row_h > sidebar.bottom() - 4.0 * z {
                 break;
             }
-            category_rows.push((name, Rect::new(sidebar.x + 2.0, cy, sidebar.w - 4.0, CAT_ROW_H)));
-            cy += CAT_ROW_H + CAT_GAP;
+            category_rows.push((name, Rect::new(inner_x, cy, inner_w, row_h)));
+            cy += row_h + row_gap;
         }
-        let add_cat = Rect::new(sidebar.x + 2.0, sidebar.bottom() - 34.0, sidebar.w - 4.0, 32.0);
+        let add_y = (cy + 4.0 * z).min((sidebar.bottom() - 38.0 * z).max(sidebar.y));
+        let add_cat = Rect::new(inner_x, add_y, inner_w, 38.0 * z);
 
+        let content_x = sidebar.right() + 22.0 * z;
         let content = Rect::new(
-            sidebar.right() + GAP,
+            content_x,
             body_y,
-            (w - (sidebar.right() + GAP) - PAD).max(80.0),
-            (h - body_y - PAD).max(60.0),
+            (w - content_x - pad).max(80.0),
+            (h - body_y - pad_y).max(60.0),
         );
 
-        let icon_size = (64.0 * (self.cfg.scale as f32 / 80.0)).clamp(40.0, 88.0);
-        let card_w = icon_size + 64.0;
-        let card_h = icon_size + 56.0;
-        let gap = 18.0;
-        let cols = (((content.w + gap) / (card_w + gap)).floor() as usize).max(1);
-        let list_row_h = 58.0;
+        let gap = 25.0 * z;
+        let min_w = 140.0 * z;
+        let cols = (((content.w + gap) / (min_w + gap)).floor() as usize).max(1);
+        let card_w = ((content.w - gap * (cols.saturating_sub(1)) as f32) / cols as f32).max(min_w * 0.75);
+        let icon_size = 64.0 * z;
+        let card_h = 174.0 * z;
+        let list_row_h = 68.0 * z;
 
         // 按“显示顺序”的条目数计算矩形（拖动排序时可能使用预览顺序；布局按位置算）
         let display_len = self.visible.len();
@@ -887,7 +998,7 @@ impl TidyApp {
             for i in 0..display_len {
                 let row = i / cols;
                 let col = i % cols;
-                let x = content.x + 6.0 + col as f32 * (card_w + gap);
+                let x = content.x + col as f32 * (card_w + gap);
                 let y = content.y + row as f32 * (card_h + gap) - sy;
                 item_rects.push(Rect::new(x, y, card_w, card_h));
             }
@@ -904,49 +1015,51 @@ impl TidyApp {
         };
         let effective_scroll = self.scroll_y.clamp(0.0, max_scroll);
 
-        // 菜单几何
+        // 菜单几何（对齐原版 .context-menu：min-width 180px，单项 padding 12px 20px）
         let menu_rect = self.menu.as_ref().map(|m| {
-            let w_m = 196.0;
-            let row_h = 32.0;
-            let h_m = 10.0 + m.items.len() as f32 * row_h;
-            let x = m.pos.0.min((w - w_m - 6.0).max(0.0)).max(6.0);
-            let y = m.pos.1.min((h - h_m - 6.0).max(0.0)).max(6.0);
+            let w_m = menu_width(&m.items, z);
+            let row_h = menu_row_h(z);
+            let h_m = m.items.len() as f32 * row_h;
+            let x = m.pos.0.min((w - w_m).max(0.0)).max(0.0);
+            let y = m.pos.1.min((h - h_m).max(0.0)).max(0.0);
             Rect::new(x, y, w_m, h_m)
         });
 
-        // 设置面板
-        let mut settings_widgets = Vec::new();
+        // 设置面板（中置模态框：宽度 400px×z，高度 80% 视口，对齐原版 .theme-settings-panel）
+        let settings_w = (400.0 * z).min(w * 0.92);
+        let settings_h = (h * 0.80).max(200.0);
         let settings_panel = Rect::new(
-            (w - PAD - 372.0).max(PAD),
-            PAD,
-            372.0,
-            (h - PAD * 2.0).max(100.0),
+            ((w - settings_w) * 0.5).round(),
+            ((h - settings_h) * 0.5).round(),
+            settings_w,
+            settings_h,
         );
+        let mut settings_widgets = Vec::new();
         let mut settings_max_scroll = 0.0_f32;
         if self.settings_open {
-            settings_widgets = self.build_settings_widgets(settings_panel);
-            let last_bottom = settings_widgets
-                .iter()
-                .map(|w| w.rect.bottom())
-                .fold(0.0_f32, f32::max);
-            settings_max_scroll = (last_bottom - (settings_panel.bottom() - 14.0)).max(0.0);
+            settings_widgets = self.build_settings_modal(settings_panel);
+            settings_max_scroll =
+                Self::settings_modal_max_scroll(&settings_widgets, settings_panel, z);
         }
 
         // 对话框
         let dialog_box = self
             .dialog
             .as_ref()
-            .map(|d| crate::actions::dialog_box_rect(&d.kind, w, h));
+            .map(|d| crate::actions::dialog_box_rect(&d.kind, w, h, z));
 
         Layout {
             w,
             h,
-            header,
+            z,
+            pad,
+            divider_y,
             clock,
             back,
             search,
             view_btn,
             settings_btn,
+            crumb_box,
             crumbs,
             crumb_count,
             body_y,
@@ -970,186 +1083,6 @@ impl TidyApp {
             dialog_box,
             menu_rect,
         }
-    }
-
-    fn build_settings_widgets(&self, panel: Rect) -> Vec<SettingsWidget> {
-        let mut out = Vec::new();
-        let mut y = panel.y + 54.0;
-        let x = panel.x + 16.0;
-        let w = panel.w - 32.0;
-        let row_h = 34.0;
-        let gap = 8.0;
-        let push_section = |out: &mut Vec<SettingsWidget>, y: &mut f32, title: &str| {
-            out.push(SettingsWidget {
-                rect: Rect::new(x, *y, w, 26.0),
-                chips: Vec::new(),
-                kind: SettingsWidgetKind::Section(title.to_string()),
-            });
-            *y += 26.0 + 4.0;
-        };
-        let cfg = &self.cfg;
-        push_section(&mut out, &mut y, "外观");
-        out.push(SettingsWidget {
-            rect: Rect::new(x, y, w, row_h),
-            chips: vec![
-                (
-                    Rect::new(x + 92.0, y + 3.0, 78.0, 28.0),
-                    "浅色".into(),
-                    SettingsAction::SetTheme("light".into()),
-                    cfg.theme != "dark",
-                ),
-                (
-                    Rect::new(x + 176.0, y + 3.0, 78.0, 28.0),
-                    "深色".into(),
-                    SettingsAction::SetTheme("dark".into()),
-                    cfg.theme == "dark",
-                ),
-            ],
-            kind: SettingsWidgetKind::Chips { label: "主题".into(), chips: Vec::new() },
-        });
-        y += row_h + gap;
-        out.push(SettingsWidget {
-            rect: Rect::new(x, y, w, row_h),
-            chips: vec![
-                (
-                    Rect::new(x + 92.0, y + 3.0, 78.0, 28.0),
-                    "网格".into(),
-                    SettingsAction::SetView("block".into()),
-                    self.view == ViewMode::Grid,
-                ),
-                (
-                    Rect::new(x + 176.0, y + 3.0, 78.0, 28.0),
-                    "列表".into(),
-                    SettingsAction::SetView("list".into()),
-                    self.view == ViewMode::List,
-                ),
-            ],
-            kind: SettingsWidgetKind::Chips { label: "视图".into(), chips: Vec::new() },
-        });
-        y += row_h + gap;
-        out.push(SettingsWidget {
-            rect: Rect::new(x, y, w, row_h),
-            chips: vec![
-                (
-                    Rect::new(x + 92.0, y + 3.0, 26.0, 28.0),
-                    "−".into(),
-                    SettingsAction::Scale(-10.0),
-                    false,
-                ),
-                (
-                    Rect::new(x + 150.0, y + 3.0, 26.0, 28.0),
-                    "+".into(),
-                    SettingsAction::Scale(10.0),
-                    false,
-                ),
-            ],
-            kind: SettingsWidgetKind::InputRow { label: format!("界面缩放  {}%", cfg.scale.round() as i32) },
-        });
-        y += row_h + gap;
-
-        push_section(&mut out, &mut y, "窗口");
-        out.push(SettingsWidget {
-            rect: Rect::new(x, y, w, row_h),
-            chips: vec![
-                (Rect::new(x + 78.0, y + 3.0, 56.0, 28.0), "左下".into(), SettingsAction::SetPos("1".into()), cfg.out_pos == "1"),
-                (Rect::new(x + 138.0, y + 3.0, 56.0, 28.0), "左上".into(), SettingsAction::SetPos("2".into()), cfg.out_pos == "2"),
-                (Rect::new(x + 198.0, y + 3.0, 60.0, 28.0), "正下".into(), SettingsAction::SetPos("3".into()), cfg.out_pos == "3"),
-                (Rect::new(x + 262.0, y + 3.0, 60.0, 28.0), "正上".into(), SettingsAction::SetPos("4".into()), cfg.out_pos == "4"),
-            ],
-            kind: SettingsWidgetKind::Chips { label: "呼出位置".into(), chips: Vec::new() },
-        });
-        y += row_h + gap;
-        out.push(SettingsWidget {
-            rect: Rect::new(x, y, w, row_h),
-            chips: vec![
-                (Rect::new(x + 78.0, y + 3.0, 58.0, 28.0), "角落".into(), SettingsAction::SetTrigger("1".into()), cfg.cf_type == "1"),
-                (Rect::new(x + 140.0, y + 3.0, 84.0, 28.0), "Win+Shift".into(), SettingsAction::SetTrigger("2".into()), cfg.cf_type == "2"),
-                (Rect::new(x + 228.0, y + 3.0, 78.0, 28.0), "Win+Esc".into(), SettingsAction::SetTrigger("3".into()), cfg.cf_type == "3"),
-                (Rect::new(x + 310.0, y + 3.0, 48.0, 28.0), "自定义".into(), SettingsAction::SetTrigger("4".into()), cfg.cf_type == "4"),
-            ],
-            kind: SettingsWidgetKind::Chips { label: "触发方式".into(), chips: Vec::new() },
-        });
-        y += row_h + gap;
-        if cfg.cf_type == "4" {
-            out.push(SettingsWidget {
-                rect: Rect::new(x, y, w, 32.0),
-                chips: vec![(
-                    Rect::new(x + 262.0, y + 2.0, 84.0, 28.0),
-                    "应用".into(),
-                    SettingsAction::ApplyHotkey,
-                    false,
-                )],
-                kind: SettingsWidgetKind::InputRow { label: "组合热键".into() },
-            });
-            y += 32.0 + gap;
-        }
-        out.push(SettingsWidget {
-            rect: Rect::new(x, y, w, row_h),
-            chips: vec![
-                (Rect::new(x + 92.0, y + 3.0, 96.0, 28.0), "移出窗口".into(), SettingsAction::SetOutType("1".into()), cfg.out_cf_type == "1"),
-                (Rect::new(x + 192.0, y + 3.0, 96.0, 28.0), "窗口失焦".into(), SettingsAction::SetOutType("2".into()), cfg.out_cf_type == "2"),
-            ],
-            kind: SettingsWidgetKind::Chips { label: "收起方式".into(), chips: Vec::new() },
-        });
-        y += row_h + gap;
-        out.push(SettingsWidget {
-            rect: Rect::new(x, y, w, row_h),
-            chips: vec![
-                (Rect::new(x + 92.0, y + 3.0, 64.0, 28.0), "严格".into(), SettingsAction::SetCornerSize("1".into()), cfg.corner_size == "1"),
-                (Rect::new(x + 160.0, y + 3.0, 64.0, 28.0), "中等".into(), SettingsAction::SetCornerSize("2".into()), cfg.corner_size == "2"),
-                (Rect::new(x + 228.0, y + 3.0, 64.0, 28.0), "宽松".into(), SettingsAction::SetCornerSize("3".into()), cfg.corner_size == "3"),
-            ],
-            kind: SettingsWidgetKind::Chips { label: "热区灵敏度".into(), chips: Vec::new() },
-        });
-        y += row_h + gap;
-
-        // 开关（2 列）
-        let toggle_w = (w - 10.0) / 2.0;
-        out.push(SettingsWidget {
-            rect: Rect::new(x, y, toggle_w, 30.0),
-            chips: Vec::new(),
-            kind: SettingsWidgetKind::Toggle { label: "显示隐藏文件".into(), on: cfg.show_hidden_file, action: SettingsAction::ToggleHidden },
-        });
-        out.push(SettingsWidget {
-            rect: Rect::new(x + toggle_w + 10.0, y, toggle_w, 30.0),
-            chips: Vec::new(),
-            kind: SettingsWidgetKind::Toggle { label: "显示系统项".into(), on: cfg.show_sys_app, action: SettingsAction::ToggleSysApps },
-        });
-        y += 36.0;
-        out.push(SettingsWidget {
-            rect: Rect::new(x, y, toggle_w, 30.0),
-            chips: Vec::new(),
-            kind: SettingsWidgetKind::Toggle { label: "全屏防打扰".into(), on: cfg.fdr, action: SettingsAction::ToggleFdr },
-        });
-        out.push(SettingsWidget {
-            rect: Rect::new(x + toggle_w + 10.0, y, toggle_w, 30.0),
-            chips: Vec::new(),
-            kind: SettingsWidgetKind::Toggle { label: "开机自启".into(), on: cfg.auto_start, action: SettingsAction::ToggleAutoStart },
-        });
-        y += 36.0;
-        out.push(SettingsWidget {
-            rect: Rect::new(x, y, toggle_w, 30.0),
-            chips: Vec::new(),
-            kind: SettingsWidgetKind::Toggle { label: "全屏面板".into(), on: cfg.full_screen, action: SettingsAction::ToggleFullscreen },
-        });
-        out.push(SettingsWidget {
-            rect: Rect::new(x + toggle_w + 10.0, y, toggle_w, 30.0),
-            chips: Vec::new(),
-            kind: SettingsWidgetKind::Toggle { label: "毛玻璃".into(), on: cfg.blur_bg, action: SettingsAction::ToggleBlur },
-        });
-        y += 40.0;
-
-        out.push(SettingsWidget {
-            rect: Rect::new(x, y, 128.0, 30.0),
-            chips: Vec::new(),
-            kind: SettingsWidgetKind::Button { label: "清空图标缓存".into(), action: SettingsAction::ClearCache, danger: false },
-        });
-        out.push(SettingsWidget {
-            rect: Rect::new(x, y + 40.0, w, 22.0),
-            chips: Vec::new(),
-            kind: SettingsWidgetKind::Text(format!("TidyDesk v{} · Rust + GPUI", config::APP_VERSION)),
-        });
-        out
     }
 
     /// 根据配置重新加载配置/分类/当前目录内容。
