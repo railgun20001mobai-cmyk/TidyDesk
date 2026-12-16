@@ -124,7 +124,8 @@ pub fn hotkey_input_rect_for_widget(rect: Rect, z: f32) -> Rect {
 }
 
 pub fn slider_track_hit_rect(rect: Rect, z: f32) -> Rect {
-    Rect::new(rect.x, rect.y + 20.0 * z, rect.w, 18.0 * z)
+    // 命中区域放宽到覆盖圆形滑块（中心在 rect.y+31z，半径约 8z），两端也留出滑块半宽
+    Rect::new(rect.x - 8.0 * z, rect.y + 16.0 * z, rect.w + 16.0 * z, 28.0 * z)
 }
 
 pub fn theme_card_rects(widget_rect: Rect, z: f32) -> Vec<(Rect, &'static str, String, &'static str)> {
@@ -1544,14 +1545,9 @@ impl TidyApp {
                 SettingsWidgetKind::Slider { min, max, kind, .. } => {
                     let track = slider_track_hit_rect(rect, z);
                     if track.contains(x, y) {
-                        let ratio = ((x - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0);
-                        let val = *min + (*max - *min) * ratio;
-                        let act = match kind {
-                            SliderKind::Scale => SettingsAction::SetScale(val as f64),
-                            SliderKind::BlurEffect => SettingsAction::SetBlurEffect(val.round() as i64),
-                            SliderKind::MsEf => SettingsAction::SetMsEf(val.round() as i64),
-                        };
-                        self.apply_settings_action(act, cx);
+                        // 按下即进入拖拽状态，拖动过程中随鼠标连续调节
+                        self.settings_slider_drag = Some(SliderDrag { kind: *kind });
+                        self.apply_slider_kind(*kind, *min, *max, rect, x, cx);
                         return true;
                     }
                 }
@@ -1581,6 +1577,45 @@ impl TidyApp {
             }
         }
         true
+    }
+
+    /// 按鼠标横坐标更新指定滑杆的值（点击与拖拽共用；值未变化时不重复写配置）
+    pub fn apply_slider_kind(
+        &mut self,
+        kind: SliderKind,
+        min: f32,
+        max: f32,
+        rect: Rect,
+        x: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let ratio = ((x - rect.x) / rect.w.max(1.0)).clamp(0.0, 1.0);
+        let val = min + (max - min) * ratio;
+        match kind {
+            SliderKind::Scale => {
+                let new = (val as f64).clamp(40.0, 120.0).round();
+                if (new - self.cfg.scale).abs() < 0.01 {
+                    return;
+                }
+                self.apply_settings_action(SettingsAction::SetScale(val as f64), cx);
+            }
+            SliderKind::BlurEffect => {
+                let strength = (val.round() as i64).clamp(10, 100);
+                let blur_effect = (100 - strength).clamp(0, 90);
+                if self.cfg.blur_effect == blur_effect {
+                    return;
+                }
+                self.apply_settings_action(SettingsAction::SetBlurEffect(strength), cx);
+            }
+            SliderKind::MsEf => {
+                let v = (val.round() as i64).clamp(0, 100);
+                if self.cfg.ms_ef == v {
+                    return;
+                }
+                self.apply_settings_action(SettingsAction::SetMsEf(v), cx);
+            }
+        }
+        cx.notify();
     }
 
     pub fn hotkey_input_rect_modal(&self, layout: &Layout) -> Option<Rect> {

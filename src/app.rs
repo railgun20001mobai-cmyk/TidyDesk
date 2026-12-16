@@ -340,6 +340,12 @@ pub struct ScrollDrag {
     pub grab: f32,
 }
 
+/// 设置面板滑杆拖拽状态（按住后随鼠标水平移动连续调节）
+#[derive(Clone, Copy, Debug)]
+pub struct SliderDrag {
+    pub kind: SliderKind,
+}
+
 /// 单条目的 hover 过渡（卡片上移 150ms / 图标放大 200ms）
 #[derive(Clone, Debug)]
 pub struct HoverAnim {
@@ -454,6 +460,8 @@ pub struct TidyApp {
     pub pending_reload_at: Option<Instant>,
     /// 主内容区滚动条拖拽
     pub scroll_drag: Option<ScrollDrag>,
+    /// 设置面板滑杆拖拽
+    pub settings_slider_drag: Option<SliderDrag>,
     /// 侧栏分类滚轮累计（单位：系统滚轮行数），凑够一个刻度才切换，避免一次轻滚跳过多个分类
     pub sidebar_wheel_accum: f32,
     /// 侧栏分类上一次因滚轮切换的时刻（短冷却，合并同一格滚轮拆出的多个事件）
@@ -779,6 +787,7 @@ impl TidyApp {
             toggle_anims: HashMap::new(),
             pending_reload_at: None,
             scroll_drag: None,
+            settings_slider_drag: None,
             sidebar_wheel_accum: 0.0,
             sidebar_wheel_step_at: None,
         };
@@ -1202,6 +1211,7 @@ impl TidyApp {
         self.view_anim = None;
         self.page_in = None;
         self.scroll_drag = None;
+        self.settings_slider_drag = None;
         self.sidebar_wheel_accum = 0.0;
         self.sidebar_wheel_step_at = None;
         self.hover_anims.clear();

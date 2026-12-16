@@ -58,6 +58,7 @@ impl TidyApp {
         // 任意新按下都取消尚未触发的单击延迟，避免双击第二次按下前旧延迟误触发
         self.pending_click = None;
         self.scroll_drag = None;
+        self.settings_slider_drag = None;
         // 自定义主题编辑器打开时拦截全部点击
         if self.theme_editor.is_some() {
             if ev.button == MouseButton::Left {
@@ -306,6 +307,10 @@ impl TidyApp {
             cx.notify();
             return;
         }
+        if self.settings_slider_drag.take().is_some() {
+            cx.notify();
+            return;
+        }
         if let Some(m) = self.marquee.take() {
             let rect = Rect::new(
                 m.start.0.min(m.current.0),
@@ -384,6 +389,30 @@ impl TidyApp {
                     state.hover = hover;
                     cx.notify();
                 }
+            }
+            return;
+        }
+        if let Some(drag) = self.settings_slider_drag {
+            if self.settings_open {
+                let layout = self.compute_layout(self.view_w, self.view_h);
+                let scroll = self.settings_scroll;
+                let mut hit = None;
+                for w in &layout.settings_widgets {
+                    if let SettingsWidgetKind::Slider { min, max, kind, .. } = &w.kind {
+                        if *kind == drag.kind {
+                            let rect = Rect::new(w.rect.x, w.rect.y - scroll, w.rect.w, w.rect.h);
+                            hit = Some((*min, *max, rect));
+                            break;
+                        }
+                    }
+                }
+                if let Some((min, max, rect)) = hit {
+                    self.apply_slider_kind(drag.kind, min, max, rect, x, cx);
+                } else {
+                    self.settings_slider_drag = None;
+                }
+            } else {
+                self.settings_slider_drag = None;
             }
             return;
         }
@@ -724,33 +753,22 @@ impl TidyApp {
             let now = Instant::now();
             // 同一格滚轮可能被驱动拆成多个连续事件：冷却期内忽略后续事件，避免一次轻滚跳好几格
             if let Some(t) = self.sidebar_wheel_step_at {
-                if now.duration_since(t) < std::time::Duration::from_millis(60) {
+                if now.duration_since(t) < std::time::Duration::from_millis(120) {
                     return;
                 }
             }
             // 按系统滚轮刻度累计增量：高精度滚轮把一次轻滚拆成多个小增量事件时只累计不切换，
-            // 凑满一个刻度（默认 3 行）才切一格，避免一次轻滚跳过三四个分类。
+            // 凑满一个刻度（默认 3 行）才切一格；单次事件无论增量多大也最多只切一格，避免一次轻滚跳档。
             let notch = crate::win32::wheel_scroll_lines().max(1.0);
             self.sidebar_wheel_accum += -wheel_lines;
-            let mut steps = 0i32;
-            while self.sidebar_wheel_accum >= notch - 1e-3 {
-                self.sidebar_wheel_accum -= notch;
-                steps += 1;
-            }
-            while self.sidebar_wheel_accum <= -(notch - 1e-3) {
-                self.sidebar_wheel_accum += notch;
-                steps -= 1;
-            }
-            if self.sidebar_wheel_accum.abs() < 1e-3 {
+            if self.sidebar_wheel_accum.abs() >= notch - 1e-3 {
+                let dir = if self.sidebar_wheel_accum > 0.0 { 1.0 } else { -1.0 };
                 self.sidebar_wheel_accum = 0.0;
-            }
-            // 循环切换：最底部继续往下回到最上面（全部），最上面继续往上跳到最底部
-            if steps != 0 {
                 self.sidebar_wheel_step_at = Some(now);
+                // 循环切换：最底部继续往下回到最上面（全部），最上面继续往上跳到最底部
                 let n = names.len() as i32;
-                let next = (cur + steps).rem_euclid(n) as usize;
+                let next = (cur + dir as i32).rem_euclid(n) as usize;
                 if next != cur as usize {
-                    let dir = if steps > 0 { 1.0 } else { -1.0 };
                     self.set_class_dir(names[next].clone(), Some(dir), cx);
                 }
             }
