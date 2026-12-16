@@ -1884,6 +1884,16 @@ impl Render for TidyApp {
         } else {
             root.bg(solid_bg)
         };
+        let root = if self.fit_mode {
+            let edges = self.fit_drag.as_ref().map(|d| d.edges).unwrap_or(self.fit_hover_edges);
+            if edges != 0 {
+                root.cursor(fit_cursor_for_edges(edges))
+            } else {
+                root
+            }
+        } else {
+            root
+        };
         root.track_focus(&self.focus_handle)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))

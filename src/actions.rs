@@ -1680,7 +1680,11 @@ impl TidyApp {
                 self.bg_cache_key = None;
             }
             SettingsAction::FitWindow => {
-                crate::logging::info("settings", "调整尺寸：可通过缩放比例与全屏模式调整窗口形态");
+                if self.fit_mode {
+                    self.end_fit_window(cx);
+                } else {
+                    self.start_fit_window(cx);
+                }
             }
         }
         cx.notify();
@@ -1813,12 +1817,147 @@ impl TidyApp {
     }
 
     pub fn reapply_window_rect(&mut self) {
-        if !self.visible_window {
-            return;
-        }
         if let Some(hwnd) = self.hwnd() {
             let (x, y, w, h) = target_rect(&self.cfg);
-            win32::set_window_rect(hwnd, x, y, w as i32, h as i32);
+            win32::post_window_rect(hwnd, x, y, w as i32, h as i32);
+        }
+    }
+
+    // ===== 调整尺寸（原版 fit_window_start / fit_window_end） =====
+
+    pub fn start_fit_window(&mut self, cx: &mut Context<Self>) {
+        if self.fit_mode {
+            return;
+        }
+        self.fit_mode = true;
+        self.fit_drag = None;
+        self.fit_hover_edges = 0;
+        self.settings_open = true;
+        self.settings_scroll = 0.0;
+        self.select_popup = None;
+        self.hover = None;
+        self.needs_focus_root = true;
+        cx.notify();
+    }
+
+    pub fn end_fit_window(&mut self, cx: &mut Context<Self>) {
+        if !self.fit_mode {
+            return;
+        }
+        self.fit_mode = false;
+        self.fit_drag = None;
+        self.fit_hover_edges = 0;
+        self.hover = None;
+        if let Some(hwnd) = self.hwnd() {
+            if let Some((x, y, w, h)) = win32::client_rect(hwnd) {
+                if w > 100 && h > 100 {
+                    self.save_panel_rect(x, y, w as u32, h as u32);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn save_panel_rect(&mut self, x: i32, y: i32, w: u32, h: u32) {
+        let (sw, sh) = win32::screen_size();
+        if sw <= 0 || sh <= 0 {
+            return;
+        }
+        let key = format!("{}x{} {}%", sw, sh, win32::screen_scale_percent());
+        let out_pos = self.cfg.out_pos.clone();
+        config::mutate(|cfg| {
+            cfg.width = w as i64;
+            cfg.height = h as i64;
+            cfg.screens_win_info.w_pc = w as f64 / sw as f64;
+            cfg.screens_win_info.h_pc = h as f64 / sh as f64;
+            cfg.screens_win_info.infos.insert(
+                key.clone(),
+                config::ScreenInfo {
+                    w: w as i64,
+                    h: h as i64,
+                    x: x as i64,
+                    y: y as i64,
+                    out_pos: out_pos.clone(),
+                },
+            );
+            true
+        });
+        self.refresh_cfg_only();
+        crate::logging::info(
+            "window",
+            format!("fit: 保存面板尺寸 {}x{} @({}, {})", w, h, x, y),
+        );
+    }
+
+    pub fn start_fit_drag(&mut self, edges: u8, cx: &mut Context<Self>) {
+        let Some(hwnd) = self.hwnd() else { return };
+        let Some((x, y, w, h)) = win32::client_rect(hwnd) else { return };
+        let cursor = win32::cursor_pos();
+        self.fit_drag = Some(FitDrag {
+            start_cursor: cursor,
+            start_rect: (x, y, w, h),
+            edges,
+            last_rect: (x, y, w, h),
+            moved: false,
+        });
+        cx.notify();
+    }
+
+    /// 在 tick 中轮询鼠标位置与左键状态，驱动「调整尺寸」拖拽（鼠标移出窗口也能继续缩放）
+    pub fn tick_fit_drag(&mut self, cx: &mut Context<Self>, dirty: &mut bool) {
+        let Some(drag) = self.fit_drag.clone() else { return };
+        *dirty = true;
+        if !win32::left_button_down() {
+            self.fit_drag = None;
+            if drag.moved {
+                let (x, y, w, h) = drag.last_rect;
+                self.save_panel_rect(x, y, w as u32, h as u32);
+            }
+            cx.notify();
+            return;
+        }
+        let (cur_x, cur_y) = win32::cursor_pos();
+        let dx = cur_x - drag.start_cursor.0;
+        let dy = cur_y - drag.start_cursor.1;
+        let (sx, sy, sw, sh) = drag.start_rect;
+        let sf = win32::screen_scale_factor().max(0.5);
+        let min_w = (320.0 * sf) as i32;
+        let min_h = (240.0 * sf) as i32;
+        let (scr_w, scr_h) = win32::screen_size();
+        let left = drag.edges & 1 != 0;
+        let right = drag.edges & 2 != 0;
+        let top = drag.edges & 4 != 0;
+        let bottom = drag.edges & 8 != 0;
+        let mut x = sx;
+        let mut w = sw;
+        if left {
+            let right_edge = sx + sw;
+            x = (sx + dx).clamp(0, (right_edge - min_w).max(0));
+            w = right_edge - x;
+        }
+        if right {
+            w = (sw + dx).max(min_w).min((scr_w - x).max(min_w));
+        }
+        let mut y = sy;
+        let mut h = sh;
+        if top {
+            let bottom_edge = sy + sh;
+            y = (sy + dy).clamp(0, (bottom_edge - min_h).max(0));
+            h = bottom_edge - y;
+        }
+        if bottom {
+            h = (sh + dy).max(min_h).min((scr_h - y).max(min_h));
+        }
+        let new_rect = (x, y, w, h);
+        if new_rect != drag.last_rect {
+            if let Some(hwnd) = self.hwnd() {
+                win32::post_window_rect(hwnd, x, y, w, h);
+            }
+            if let Some(d) = self.fit_drag.as_mut() {
+                d.last_rect = new_rect;
+                d.moved = true;
+            }
+            cx.notify();
         }
     }
 

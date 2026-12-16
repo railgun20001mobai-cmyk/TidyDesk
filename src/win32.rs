@@ -463,10 +463,20 @@ pub fn move_window(hwnd_raw: isize, x: i32, y: i32) {
 
 /// 同时设置位置与尺寸（期望的客户区矩形，物理像素），不激活、不改 Z 序。
 pub fn set_window_rect(hwnd_raw: isize, x: i32, y: i32, w: i32, h: i32) {
-    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+    set_window_rect_impl(hwnd_raw, x, y, w, h, false);
+}
+
+fn set_window_rect_impl(hwnd_raw: isize, x: i32, y: i32, w: i32, h: i32, async_pos: bool) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER,
+    };
     if hwnd_raw > 0 {
         let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
         let (il, it, ir, ib) = client_insets(hwnd);
+        let mut flags = SWP_NOZORDER | SWP_NOACTIVATE;
+        if async_pos {
+            flags |= SWP_ASYNCWINDOWPOS;
+        }
         unsafe {
             let _ = SetWindowPos(
                 hwnd,
@@ -475,10 +485,62 @@ pub fn set_window_rect(hwnd_raw: isize, x: i32, y: i32, w: i32, h: i32) {
                 y - it,
                 w + il + ir,
                 h + it + ib,
-                SWP_NOZORDER | SWP_NOACTIVATE,
+                flags,
             );
         }
     }
+}
+
+struct RectCmd {
+    hwnd: isize,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+/// 异步投递窗口矩形变更（独立工作线程 + SWP_ASYNCWINDOWPOS）。
+/// 避免在 GPUI update 内同步 SetWindowPos 触发重入 WM_SIZE，导致 resize 回调嵌套失败、视口尺寸不更新。
+pub fn post_window_rect(hwnd_raw: isize, x: i32, y: i32, w: i32, h: i32) {
+    use std::sync::mpsc;
+    use std::sync::OnceLock;
+    static TX: OnceLock<mpsc::Sender<RectCmd>> = OnceLock::new();
+    if hwnd_raw <= 0 {
+        return;
+    }
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<RectCmd>();
+        std::thread::spawn(move || {
+            while let Ok(cmd) = rx.recv() {
+                set_window_rect_impl(cmd.hwnd, cmd.x, cmd.y, cmd.w, cmd.h, true);
+            }
+        });
+        tx
+    });
+    let _ = tx.send(RectCmd { hwnd: hwnd_raw, x, y, w, h });
+}
+
+/// 当前窗口客户区的屏幕物理矩形 (x, y, w, h)
+pub fn client_rect(hwnd_raw: isize) -> Option<(i32, i32, i32, i32)> {
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+    if hwnd_raw <= 0 {
+        return None;
+    }
+    let hwnd = HWND(hwnd_raw as *mut std::ffi::c_void);
+    unsafe {
+        let mut cr = RECT::default();
+        GetClientRect(hwnd, &mut cr).ok()?;
+        let mut pt = POINT { x: 0, y: 0 };
+        let _ = ClientToScreen(hwnd, &mut pt as *mut POINT);
+        Some((pt.x, pt.y, cr.right - cr.left, cr.bottom - cr.top))
+    }
+}
+
+/// 左键当前是否按下（用于拖拽调整窗口尺寸时在 tick 里轮询）
+pub fn left_button_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    unsafe { (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 }
 }
 
 /// 强制置顶（WS_EX_TOPMOST 已在创建时带上，这里兜底）。

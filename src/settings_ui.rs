@@ -96,6 +96,19 @@ pub fn select_label(key: &str, value: &str) -> String {
         .unwrap_or_else(|| value.to_string())
 }
 
+/// 「调整尺寸」模式下仅保留的“点击完成调整”按钮矩形（面板内容区顶部）
+pub fn fit_button_rect(panel: Rect, z: f32) -> Rect {
+    let pad = 20.0 * z;
+    let inner_h = (panel.h - pad * 2.0).max(40.0);
+    let header_h = inner_h * 0.10;
+    Rect::new(
+        panel.x + pad,
+        panel.y + pad + header_h,
+        (panel.w - pad * 2.0).max(60.0),
+        34.0 * z,
+    )
+}
+
 /// 设置行内下拉框矩形（右半部分，30z 高）
 pub fn select_box_rect(rect: Rect, z: f32) -> Rect {
     let bw = rect.w * 0.5;
@@ -622,6 +635,30 @@ impl TidyApp {
                 .child("设置")
                 .into_any_element(),
         );
+        // 「调整尺寸」模式：隐藏关闭按钮与全部设置项，仅保留“点击完成调整”按钮（对齐原版 disable_settings）
+        if self.fit_mode {
+            let br = fit_button_rect(panel, z);
+            out.push(
+                div()
+                    .absolute()
+                    .left(px(br.x))
+                    .top(px(br.y))
+                    .w(px(br.w))
+                    .h(px(br.h))
+                    .rounded(px(8.0 * z))
+                    .bg(hs(0x4a90d9))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_size(px(15.0 * z))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(hs(0xffffff))
+                    .child("点击完成调整")
+                    .into_any_element(),
+            );
+            return out;
+        }
         // 关闭按钮
         let close = Self::settings_close_rect(panel, z);
         out.push(

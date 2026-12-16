@@ -64,6 +64,21 @@ impl TidyApp {
             }
             return;
         }
+        // 「调整尺寸」模式：只响应“点击完成调整”按钮与窗口边缘拖拽
+        if self.fit_mode {
+            if ev.button == MouseButton::Left {
+                let btn = crate::settings_ui::fit_button_rect(layout.settings_panel, layout.z);
+                if btn.contains(x, y) {
+                    self.end_fit_window(cx);
+                    return;
+                }
+                let edges = fit_resize_edges(x, y, self.view_w, self.view_h);
+                if edges != 0 {
+                    self.start_fit_drag(edges, cx);
+                }
+            }
+            return;
+        }
         if ev.button == MouseButton::Right {
             self.handle_right_click(x, y, &layout, cx);
             return;
@@ -159,6 +174,13 @@ impl TidyApp {
             self.open_new_category_dialog(cx);
             return;
         }
+        // 左侧栏空白处
+        if layout.sidebar.contains(x, y) {
+            if self.cfg.full_screen {
+                self.hide_panel(cx);
+            }
+            return;
+        }
 
         // 内容区
         if layout.content.contains(x, y) {
@@ -192,6 +214,11 @@ impl TidyApp {
                 window.focus(&self.focus_handle, cx);
                 cx.notify();
             } else {
+                // 全屏模式下点击内容区空白处收起面板（对齐原版 close_fullscreen_window）
+                if self.cfg.full_screen {
+                    self.hide_panel(cx);
+                    return;
+                }
                 self.selected.clear();
                 self.selection_anchor = None;
                 self.press = Some(PressState {
@@ -219,6 +246,9 @@ impl TidyApp {
 
     pub fn on_mouse_up(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         if ev.button != MouseButton::Left {
+            return;
+        }
+        if self.fit_mode {
             return;
         }
         if let Some(m) = self.marquee.take() {
@@ -299,6 +329,18 @@ impl TidyApp {
                     state.hover = hover;
                     cx.notify();
                 }
+            }
+            return;
+        }
+        if self.fit_mode {
+            let edges = self
+                .fit_drag
+                .as_ref()
+                .map(|d| d.edges)
+                .unwrap_or_else(|| fit_resize_edges(x, y, self.view_w, self.view_h));
+            if self.fit_hover_edges != edges {
+                self.fit_hover_edges = edges;
+                cx.notify();
             }
             return;
         }
@@ -532,6 +574,9 @@ impl TidyApp {
         };
         let x = ev.position.x.as_f32();
         let y = ev.position.y.as_f32();
+        if self.fit_mode {
+            return;
+        }
         let layout = self.compute_layout(self.view_w, self.view_h);
 
         // 自定义主题编辑器滚动
@@ -623,6 +668,10 @@ impl TidyApp {
             return;
         }
         if key == "escape" {
+            if self.fit_mode {
+                self.end_fit_window(cx);
+                return;
+            }
             if self.theme_editor.is_some() {
                 self.cancel_theme_editor(cx);
                 return;

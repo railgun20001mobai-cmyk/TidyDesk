@@ -287,6 +287,18 @@ pub struct FlipAnim {
     pub dur_ms: u64,
 }
 
+/// 「调整尺寸」拖拽状态（左/右/上/下边缘或角）
+#[derive(Clone, Debug)]
+pub struct FitDrag {
+    pub start_cursor: (i32, i32),
+    /// 起始客户区物理矩形 (x, y, w, h)
+    pub start_rect: (i32, i32, i32, i32),
+    /// 位标志：1 左 2 右 4 上 8 下
+    pub edges: u8,
+    pub last_rect: (i32, i32, i32, i32),
+    pub moved: bool,
+}
+
 /// 设置面板自定义下拉浮层（替代原生 select）
 #[derive(Clone, Debug)]
 pub struct SelectPopup {
@@ -362,6 +374,11 @@ pub struct TidyApp {
     pub select_popup: Option<SelectPopup>,
     /// 自定义主题编辑器
     pub theme_editor: Option<crate::theme_editor::ThemeEditorState>,
+    /// 「调整尺寸」模式：设置面板仅保留“点击完成调整”按钮，允许拖拽窗口边缘调整大小
+    pub fit_mode: bool,
+    pub fit_drag: Option<FitDrag>,
+    /// 当前鼠标悬停的缩放手柄位标志（仅用于光标样式）
+    pub fit_hover_edges: u8,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -436,6 +453,37 @@ pub fn slide_from(cfg: &Config) -> (i32, i32) {
         "3" => ((sw - w) / 2, sh + h),
         "4" => ((sw - w) / 2, -h),
         _ => (-w, sh - h / 2),
+    }
+}
+
+/// 计算鼠标所在窗口边缘（仅「调整尺寸」模式使用）：位标志 1 左 2 右 4 上 8 下
+pub fn fit_resize_edges(x: f32, y: f32, w: f32, h: f32) -> u8 {
+    let b = 6.0_f32;
+    let mut e = 0u8;
+    if x <= b {
+        e |= 1;
+    } else if x >= w - b {
+        e |= 2;
+    }
+    if y <= b {
+        e |= 4;
+    } else if y >= h - b {
+        e |= 8;
+    }
+    e
+}
+
+pub fn fit_cursor_for_edges(edges: u8) -> CursorStyle {
+    match edges {
+        1 => CursorStyle::ResizeLeft,
+        2 => CursorStyle::ResizeRight,
+        3 => CursorStyle::ResizeLeftRight,
+        4 => CursorStyle::ResizeUp,
+        8 => CursorStyle::ResizeDown,
+        12 => CursorStyle::ResizeUpDown,
+        5 | 10 => CursorStyle::ResizeUpLeftDownRight,
+        6 | 9 => CursorStyle::ResizeUpRightDownLeft,
+        _ => CursorStyle::Arrow,
     }
 }
 
@@ -648,6 +696,9 @@ impl TidyApp {
             pending_click: None,
             select_popup: None,
             theme_editor: None,
+            fit_mode: false,
+            fit_drag: None,
+            fit_hover_edges: 0,
         };
 
         app.reload_all();
@@ -791,6 +842,7 @@ impl TidyApp {
             dirty = true;
         }
         self.tick_drag_autoscroll(cx, &mut dirty);
+        self.tick_fit_drag(cx, &mut dirty);
 
         // 6. 延迟聚焦
         if self.needs_focus_root {
@@ -879,6 +931,7 @@ impl TidyApp {
             || self.menu.is_some()
             || self.marquee.is_some()
             || self.theme_editor.is_some()
+            || self.fit_mode
     }
 
     pub fn show_panel(&mut self, cx: &mut Context<Self>) {
@@ -929,6 +982,9 @@ impl TidyApp {
         self.category_search.clear();
         self.hk_capturing = false;
         self.hk_keys.clear();
+        self.fit_mode = false;
+        self.fit_drag = None;
+        self.fit_hover_edges = 0;
         self.press = None;
         self.marquee = None;
         self.menu = None;
