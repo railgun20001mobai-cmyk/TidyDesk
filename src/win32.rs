@@ -88,6 +88,32 @@ pub fn shell_show_in_explorer(path: &str) {
     }
 }
 
+/// 弹出系统颜色选择对话框（替代原版 `<input type="color">`）
+pub fn choose_color(initial: (u8, u8, u8), owner: Option<isize>) -> Option<(u8, u8, u8)> {
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::UI::Controls::Dialogs::{
+        ChooseColorW, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW,
+    };
+    let mut custom: [COLORREF; 16] = [COLORREF(0); 16];
+    let init = COLORREF(
+        ((initial.2 as u32) << 16) | ((initial.1 as u32) << 8) | (initial.0 as u32),
+    );
+    let mut cc = CHOOSECOLORW {
+        lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
+        hwndOwner: HWND(owner.unwrap_or(0) as *mut std::ffi::c_void),
+        rgbResult: init,
+        lpCustColors: custom.as_mut_ptr(),
+        Flags: CC_FULLOPEN | CC_RGBINIT,
+        ..Default::default()
+    };
+    let ok = unsafe { ChooseColorW(&mut cc).as_bool() };
+    if !ok {
+        return None;
+    }
+    let v = cc.rgbResult.0;
+    Some(((v & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, ((v >> 16) & 0xFF) as u8))
+}
+
 /// 用资源管理器打开系统文件夹（此电脑 / 控制面板 / 回收站）
 pub fn open_sys_folder(clsid: &str) {
     let exe = to_wide("explorer.exe");

@@ -40,6 +40,54 @@ pub fn select_options(key: &str) -> &'static [(&'static str, &'static str)] {
     }
 }
 
+/// 主题卡片右上角编辑按钮矩形（custom 卡 hover 时显示）
+pub fn theme_edit_btn_rect(card_rect: Rect, z: f32) -> Rect {
+    let pad = 10.0 * z;
+    let label_h = 22.0 * z;
+    let preview = Rect::new(
+        card_rect.x + pad,
+        card_rect.y + pad,
+        (card_rect.w - pad * 2.0).max(10.0),
+        (card_rect.h - pad * 2.0 - label_h).max(10.0),
+    );
+    let s = 24.0 * z;
+    Rect::new(preview.right() - 5.0 * z - s, preview.y + 5.0 * z, s, s)
+}
+
+/// 组合热键展示格式：ctrl+alt+e -> Ctrl + Alt + E
+pub fn pretty_hotkey(s: &str) -> String {
+    let label = |k: &str| -> String {
+        match k {
+            "ctrl" => "Ctrl".into(),
+            "alt" => "Alt".into(),
+            "shift" => "Shift".into(),
+            "win" | "windows" => "Win".into(),
+            "esc" => "Esc".into(),
+            "enter" => "Enter".into(),
+            "space" => "Space".into(),
+            "tab" => "Tab".into(),
+            "up" => "↑".into(),
+            "down" => "↓".into(),
+            "left" => "←".into(),
+            "right" => "→".into(),
+            other => {
+                let mut ch = other.chars();
+                match ch.next() {
+                    Some(f) => f.to_uppercase().collect::<String>() + ch.as_str(),
+                    None => String::new(),
+                }
+            }
+        }
+    };
+    s.split('+')
+        .map(|p| p.trim().to_lowercase())
+        .filter(|k| !k.is_empty())
+        .map(|k| label(&k))
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
 pub fn select_label(key: &str, value: &str) -> String {
     select_options(key)
         .iter()
@@ -48,13 +96,11 @@ pub fn select_label(key: &str, value: &str) -> String {
         .unwrap_or_else(|| value.to_string())
 }
 
-pub fn cycle_value(key: &str, current: &str) -> String {
-    let opts = select_options(key);
-    if opts.is_empty() {
-        return current.to_string();
-    }
-    let idx = opts.iter().position(|(v, _)| *v == current).unwrap_or(0);
-    opts[(idx + 1) % opts.len()].0.to_string()
+/// 设置行内下拉框矩形（右半部分，30z 高）
+pub fn select_box_rect(rect: Rect, z: f32) -> Rect {
+    let bw = rect.w * 0.5;
+    let bh = 30.0 * z;
+    Rect::new(rect.x + rect.w - bw, rect.y + (rect.h - bh) * 0.5, bw, bh)
 }
 
 pub fn hotkey_input_rect_for_widget(rect: Rect, z: f32) -> Rect {
@@ -158,6 +204,17 @@ impl TidyApp {
             });
             *y += note_h;
         };
+        let push_hint = |out: &mut Vec<SettingsWidget>, y: &mut f32, text: &str| {
+            let tw = text_width(text, 12.0 * z).max(1.0);
+            let lines = (tw / w).ceil().max(1.0);
+            let h = lines * 18.0 * z + 6.0 * z;
+            out.push(SettingsWidget {
+                rect: Rect::new(x, *y, w, h),
+                chips: Vec::new(),
+                kind: SettingsWidgetKind::Hint { text: text.to_string() },
+            });
+            *y += h;
+        };
         let push_select = |out: &mut Vec<SettingsWidget>, y: &mut f32, label: &str, key: &'static str, val: String| {
             out.push(SettingsWidget {
                 rect: Rect::new(x, *y, w, row_h),
@@ -165,7 +222,7 @@ impl TidyApp {
                 kind: SettingsWidgetKind::Select {
                     label: label.to_string(),
                     value: select_label(key, &val),
-                    action: SettingsAction::CycleSelect(key),
+                    action: SettingsAction::OpenSelect(key),
                 },
             });
             *y += row_h + gap;
@@ -371,6 +428,13 @@ impl TidyApp {
         push_select(&mut out, &mut y, "背景模式", "bgType", cfg.bg_type.clone());
         // 19 毛玻璃
         push_toggle(&mut out, &mut y, "毛玻璃", cfg.blur_bg, SettingsAction::ToggleBlur, None);
+        if cfg.bg_type == "1" {
+            push_hint(
+                &mut out,
+                &mut y,
+                "背景类型为「正常」时毛玻璃不可见，需先把背景设为「透明」或「半透明增强」",
+            );
+        }
         // 20 毛玻璃效果强度
         out.push(SettingsWidget {
             rect: Rect::new(x, y, w, 46.0 * z),
@@ -384,6 +448,18 @@ impl TidyApp {
             },
         });
         y += 54.0 * z;
+        let glass_on = cfg.blur_bg && cfg.bg_type != "1";
+        if !glass_on {
+            push_hint(
+                &mut out,
+                &mut y,
+                if cfg.bg_type == "1" {
+                    "背景类型为「正常」时磨砂强度不生效"
+                } else {
+                    "请先开启「毛玻璃」"
+                },
+            );
+        }
         // 21 选择主题
         out.push(SettingsWidget {
             rect: Rect::new(x, y, w, 28.0 * z),
@@ -448,7 +524,20 @@ impl TidyApp {
                 kind: SliderKind::MsEf,
             },
         });
-        y = slider_y + 46.0 * z + 18.0 * z;
+        y = slider_y + 46.0 * z + 12.0 * z;
+        let ms_off = cfg.bg_type != "1" || !(cfg.use_bg && !cfg.bg.is_empty());
+        if ms_off {
+            push_hint(
+                &mut out,
+                &mut y,
+                if cfg.bg_type == "1" {
+                    "请先在上方「选择图片」设置自定义背景，磨砂效果才有作用对象"
+                } else {
+                    "背景类型需为「正常」时，自定义背景才会显示"
+                },
+            );
+        }
+        y += 6.0 * z;
         // 23 版本
         out.push(SettingsWidget {
             rect: Rect::new(x, y, w, 26.0 * z),
@@ -487,21 +576,35 @@ impl TidyApp {
                 .into_any_element(),
         );
         // 模态框外壳
-        out.push(
-            div()
-                .absolute()
-                .left(px(panel.x))
-                .top(px(panel.y))
-                .w(px(panel.w))
-                .h(px(panel.h))
-                .rounded(px(12.0 * z))
-                .bg(pal.dialog_bg)
-                .border_1()
-                .border_color(pal.dialog_border)
-                .shadow_lg()
-                .overflow_hidden()
-                .into_any_element(),
-        );
+        let mut shell = div()
+            .absolute()
+            .left(px(panel.x))
+            .top(px(panel.y))
+            .w(px(panel.w))
+            .h(px(panel.h))
+            .rounded(px(12.0 * z))
+            .bg(if pal.zzz { TRANSPARENT } else { pal.dialog_bg })
+            .border_1()
+            .border_color(pal.dialog_border)
+            .shadow_lg()
+            .overflow_hidden();
+        if pal.zzz {
+            shell = shell.child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(0.0))
+                    .w(px(panel.w))
+                    .h(px(panel.h))
+                    .child(
+                        img("zzz_bg.png")
+                            .w(px(panel.w))
+                            .h(px(panel.h))
+                            .object_fit(ObjectFit::Cover),
+                    ),
+            );
+        }
+        out.push(shell.into_any_element());
         // 标题（位于 header 区域垂直居中）
         let pad = 20.0 * z;
         let inner_h = (panel.h - pad * 2.0).max(40.0);
@@ -680,17 +783,14 @@ impl TidyApp {
                             .child(label.clone())
                             .into_any_element(),
                     );
-                    let bw = rect.w * 0.5;
-                    let bh = 30.0 * z;
-                    let bx = rect.right() - bw;
-                    let by = rect.y + (rect.h - bh) * 0.5;
+                    let box_rect = select_box_rect(rect, z);
                     inner.push(
                         div()
                             .absolute()
-                            .left(px(bx))
-                            .top(px(by))
-                            .w(px(bw))
-                            .h(px(bh))
+                            .left(px(box_rect.x))
+                            .top(px(box_rect.y))
+                            .w(px(box_rect.w))
+                            .h(px(box_rect.h))
                             .flex()
                             .flex_row()
                             .items_center()
@@ -887,6 +987,22 @@ impl TidyApp {
                     }
                     if label == "组合热键" {
                         let ir = hotkey_input_rect_for_widget(rect, z);
+                        let capturing = self.hk_capturing;
+                        let text = if capturing {
+                            if self.hk_keys.is_empty() {
+                                String::new()
+                            } else {
+                                pretty_hotkey(&self.hk_keys.join("+"))
+                            }
+                        } else {
+                            pretty_hotkey(&self.cfg.cf_hotkey)
+                        };
+                        let empty = text.is_empty();
+                        let border_col = if capturing {
+                            hs(0x2f7cf6)
+                        } else {
+                            hs(0xcccccc)
+                        };
                         inner.push(
                             div()
                                 .absolute()
@@ -896,14 +1012,20 @@ impl TidyApp {
                                 .h(px(ir.h))
                                 .flex()
                                 .items_center()
+                                .justify_center()
                                 .px(px(10.0 * z))
                                 .rounded(px(6.0 * z))
-                                .bg(if pal.dark { pal.panel } else { hs(0xffffff) })
-                                .border_1()
-                                .border_color(if pal.dark { pal.panel_border } else { hs(0xcccccc) })
-                                .text_color(pal.input_text)
+                                .bg(hs(0xffffff))
+                                .border(px(if capturing { 2.0 } else { 1.0 }))
+                                .border_color(border_col)
+                                .cursor_pointer()
                                 .text_size(px(14.0 * z))
-                                .child(self.hotkey_input.clone())
+                                .text_color(if empty { hs(0xaaaaaa) } else { hs(0x111111) })
+                                .child(if empty {
+                                    "请输入组合键".to_string()
+                                } else {
+                                    text
+                                })
                                 .into_any_element(),
                         );
                     }
@@ -911,6 +1033,9 @@ impl TidyApp {
                 SettingsWidgetKind::ThemeCards { current } => {
                     for (card_rect, id, label, file) in theme_card_rects(rect, z) {
                         let active = current == id;
+                        let card_hovered = self.hover == Some(HoverState::ThemeCard(id.to_string()))
+                            || self.hover == Some(HoverState::ThemeEdit(id.to_string()));
+                        let edit_hovered = self.hover == Some(HoverState::ThemeEdit(id.to_string()));
                         let pad = 10.0 * z;
                         let label_h = 22.0 * z;
                         let preview = Rect::new(
@@ -925,7 +1050,7 @@ impl TidyApp {
                             preview.w,
                             preview.h,
                         );
-                        let card = div()
+                        let mut card = div()
                             .absolute()
                             .left(px(card_rect.x))
                             .top(px(card_rect.y))
@@ -933,7 +1058,7 @@ impl TidyApp {
                             .h(px(card_rect.h))
                             .rounded(px(8.0 * z))
                             .bg(if pal.dark { hsa(0x323246, 0.50) } else { hsa(0xffffff, 0.70) })
-                            .border(px(if active { 2.0 } else { 1.0 }))
+                            .border(px(if active || card_hovered { 2.0 } else { 1.0 }))
                             .border_color(if active {
                                 pal.selected_border
                             } else if pal.dark {
@@ -971,6 +1096,28 @@ impl TidyApp {
                                     .truncate()
                                     .child(label),
                             );
+                        if id == "custom" && card_hovered {
+                            let eb = theme_edit_btn_rect(card_rect, z);
+                            card = card.child(
+                                div()
+                                    .absolute()
+                                    .left(px(eb.x - card_rect.x))
+                                    .top(px(eb.y - card_rect.y))
+                                    .w(px(eb.w))
+                                    .h(px(eb.h))
+                                    .rounded(px(4.0 * z))
+                                    .bg(hsa(0x000000, if edit_hovered { 0.80 } else { 0.50 }))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .child(fa_icon(
+                                        crate::render::FA_EDIT,
+                                        13.0 * z,
+                                        hs(0xffffff),
+                                    )),
+                            );
+                        }
                         inner.push(card.into_any_element());
                     }
                 }
@@ -983,6 +1130,20 @@ impl TidyApp {
                             .text_size(px(16.0 * z))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text)
+                            .child(text.clone())
+                            .into_any_element(),
+                    );
+                }
+                SettingsWidgetKind::Hint { text } => {
+                    inner.push(
+                        div()
+                            .absolute()
+                            .left(px(rect.x))
+                            .top(px(rect.y + 4.0 * z))
+                            .w(px(rect.w))
+                            .text_size(px(12.0 * z))
+                            .line_height(px(18.0 * z))
+                            .text_color(hs(0x94a3b8))
                             .child(text.clone())
                             .into_any_element(),
                     );
@@ -1019,6 +1180,190 @@ impl TidyApp {
         out
     }
 
+    /// 当前配置里某个下拉 key 的取值
+    pub fn select_current_value(&self, key: &str) -> String {
+        match key {
+            "cf_type" => self.cfg.cf_type.clone(),
+            "corner_size" => self.cfg.corner_size.clone(),
+            "out_cf_type" => self.cfg.out_cf_type.clone(),
+            "outPos" => self.cfg.out_pos.clone(),
+            "dbc_action" => self.cfg.dbc_action.clone(),
+            "themeChangeType" => self.cfg.theme_change_type.clone(),
+            "bgType" => self.cfg.bg_type.clone(),
+            _ => String::new(),
+        }
+    }
+
+    /// 展开设置下拉浮层（默认向下，空间不足时向上，水平方向夹在窗口内）
+    pub fn open_select_popup(&mut self, key: &'static str, anchor: Rect, layout: &Layout, cx: &mut Context<Self>) {
+        let z = layout.z;
+        let opts = select_options(key);
+        if opts.is_empty() {
+            return;
+        }
+        let item_h = 30.0 * z;
+        let pad_v = 4.0 * z;
+        let list_w = anchor.w.max(120.0 * z);
+        let list_h = pad_v * 2.0 + item_h * opts.len() as f32;
+        let mut x = anchor.x;
+        if x + list_w > layout.w - 8.0 {
+            x = layout.w - 8.0 - list_w;
+        }
+        x = x.max(8.0);
+        let mut y = anchor.bottom() + 2.0 * z;
+        if y + list_h > layout.h - 8.0 {
+            y = (anchor.y - 2.0 * z - list_h).max(8.0);
+        }
+        let list = Rect::new(x, y, list_w, list_h);
+        let items = opts
+            .iter()
+            .enumerate()
+            .map(|(i, (v, l))| {
+                (
+                    v.to_string(),
+                    l.to_string(),
+                    Rect::new(
+                        x + 2.0 * z,
+                        y + pad_v + i as f32 * item_h,
+                        list_w - 4.0 * z,
+                        item_h,
+                    ),
+                )
+            })
+            .collect();
+        self.select_popup = Some(SelectPopup {
+            key: key.to_string(),
+            list,
+            items,
+            hover: None,
+        });
+        cx.notify();
+    }
+
+    /// 渲染设置下拉浮层（挂到根节点最上层，可超出设置面板边界）
+    pub fn render_select_popup(&self, layout: &Layout, pal: &Palette) -> Option<AnyElement> {
+        let popup = self.select_popup.as_ref()?;
+        let z = layout.z;
+        let cur = self.select_current_value(&popup.key);
+        let mut items: Vec<AnyElement> = Vec::new();
+        for (i, (value, label, r)) in popup.items.iter().enumerate() {
+            let selected = cur == *value;
+            let hovered = popup.hover == Some(i);
+            let bg = if hovered {
+                pal.menu_hover
+            } else {
+                TRANSPARENT
+            };
+            let fg = if selected { pal.accent } else { pal.text };
+            items.push(
+                div()
+                    .absolute()
+                    .left(px(r.x - popup.list.x))
+                    .top(px(r.y - popup.list.y))
+                    .w(px(r.w))
+                    .h(px(r.h))
+                    .rounded(px(4.0 * z))
+                    .bg(bg)
+                    .flex()
+                    .items_center()
+                    .px(px(10.0 * z))
+                    .text_size(px(13.0 * z))
+                    .text_color(fg)
+                    .font_weight(if selected {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .child(label.clone())
+                    .into_any_element(),
+            );
+        }
+        Some(
+            div()
+                .absolute()
+                .left(px(popup.list.x))
+                .top(px(popup.list.y))
+                .w(px(popup.list.w))
+                .h(px(popup.list.h))
+                .rounded(px(6.0 * z))
+                .bg(if pal.dark { pal.dialog_bg } else { hs(0xffffff) })
+                .border_1()
+                .border_color(if pal.dark { pal.dialog_border } else { hs(0xcccccc) })
+                .shadow_lg()
+                .children(items)
+                .into_any_element(),
+        )
+    }
+
+    /// 设置面板内悬停态判定（主题卡片单独给出卡片/编辑按钮 hover）
+    pub fn settings_hover_at(&self, x: f32, y: f32, layout: &Layout) -> Option<HoverState> {
+        let panel = layout.settings_panel;
+        if !panel.contains(x, y) {
+            return None;
+        }
+        let z = layout.z;
+        let (clip_top, clip_h) = settings_metrics(panel, z);
+        if y < clip_top || y > clip_top + clip_h {
+            return None;
+        }
+        let scroll = self.settings_scroll;
+        for (i, w) in layout.settings_widgets.iter().enumerate() {
+            let wr = Rect::new(w.rect.x, w.rect.y - scroll, w.rect.w, w.rect.h);
+            if let SettingsWidgetKind::ThemeCards { .. } = &w.kind {
+                if wr.contains(x, y) {
+                    for (card_rect, id, _, _) in theme_card_rects(wr, z) {
+                        if card_rect.contains(x, y) {
+                            if id == "custom" {
+                                if theme_edit_btn_rect(card_rect, z).contains(x, y) {
+                                    return Some(HoverState::ThemeEdit(id.to_string()));
+                                }
+                            }
+                            return Some(HoverState::ThemeCard(id.to_string()));
+                        }
+                    }
+                    return Some(HoverState::Setting(i));
+                }
+                continue;
+            }
+            if w.chips
+                .iter()
+                .any(|(r, ..)| Rect::new(r.x, r.y - scroll, r.w, r.h).contains(x, y))
+                || wr.contains(x, y)
+            {
+                return Some(HoverState::Setting(i));
+            }
+        }
+        None
+    }
+
+    /// 命中设置面板里的主题卡片，返回 (id, 卡片显示坐标矩形)
+    pub fn settings_theme_card_hit(&self, x: f32, y: f32, layout: &Layout) -> Option<(String, Rect)> {
+        let panel = layout.settings_panel;
+        if !panel.contains(x, y) {
+            return None;
+        }
+        let z = layout.z;
+        let (clip_top, clip_h) = settings_metrics(panel, z);
+        if y < clip_top || y > clip_top + clip_h {
+            return None;
+        }
+        let scroll = self.settings_scroll;
+        for w in &layout.settings_widgets {
+            if let SettingsWidgetKind::ThemeCards { .. } = &w.kind {
+                let wr = Rect::new(w.rect.x, w.rect.y - scroll, w.rect.w, w.rect.h);
+                if !wr.contains(x, y) {
+                    continue;
+                }
+                for (card_rect, id, _, _) in theme_card_rects(wr, z) {
+                    if card_rect.contains(x, y) {
+                        return Some((id.to_string(), card_rect));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     pub fn handle_settings_modal_click(
         &mut self,
         x: f32,
@@ -1027,6 +1372,27 @@ impl TidyApp {
         cx: &mut Context<Self>,
     ) -> bool {
         let panel = layout.settings_panel;
+        // 下拉开着时优先处理浮层点击
+        if let Some(popup) = self.select_popup.clone() {
+            if popup.list.contains(x, y) {
+                for (value, _, r) in &popup.items {
+                    if r.contains(x, y) {
+                        let key = popup.key.clone();
+                        self.select_popup = None;
+                        self.apply_settings_action(SettingsAction::SetSelect(key, value.clone()), cx);
+                        return true;
+                    }
+                }
+                return true;
+            }
+            self.select_popup = None;
+            cx.notify();
+            if !panel.contains(x, y) {
+                return false;
+            }
+            // 点击面板内其它位置：仅收起下拉，不触发其它控件（对齐原生 select 行为）
+            return true;
+        }
         if !panel.contains(x, y) {
             return false;
         }
@@ -1042,6 +1408,7 @@ impl TidyApp {
         }
         if let Some(ir) = self.hotkey_input_rect(layout) {
             if ir.contains(x, y) {
+                self.start_hotkey_capture(cx);
                 return true;
             }
         }
@@ -1096,8 +1463,11 @@ impl TidyApp {
                 }
                 SettingsWidgetKind::Select { action, .. } => {
                     if rect.contains(x, y) {
-                        let act = action.clone();
-                        self.apply_settings_action(act, cx);
+                        if let SettingsAction::OpenSelect(key) = action {
+                            let key = *key;
+                            let anchor = select_box_rect(rect, z);
+                            self.open_select_popup(key, anchor, layout, cx);
+                        }
                         return true;
                     }
                 }
@@ -1135,9 +1505,11 @@ impl TidyApp {
                 SettingsWidgetKind::ThemeCards { .. } => {
                     for (card_rect, id, _, _) in theme_card_rects(rect, z) {
                         if card_rect.contains(x, y) {
-                            if id == "light" || id == "dark" || id == "zzz" {
-                                self.apply_settings_action(SettingsAction::SetTheme(id.to_string()), cx);
+                            if id == "custom" && theme_edit_btn_rect(card_rect, z).contains(x, y) {
+                                self.open_theme_editor(cx);
+                                return true;
                             }
+                            self.apply_settings_action(SettingsAction::SetTheme(id.to_string()), cx);
                             return true;
                         }
                     }

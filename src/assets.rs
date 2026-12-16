@@ -52,6 +52,7 @@ const ASSETS: &[(&str, &[u8])] = &[
     asset!("theme_previews/custom.png"),
     asset!("ed_logo.png"),
     asset!("icon.png"),
+    asset!("zzz_bg.png"),
     asset!("fonts/fa-solid-900.ttf"),
 ];
 

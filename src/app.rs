@@ -209,7 +209,8 @@ pub enum SettingsAction {
     ToggleHidden,
     ToggleImgPre,
     ToggleOfS,
-    CycleSelect(&'static str),
+    OpenSelect(&'static str),
+    SetSelect(String, String),
     SetScale(f64),
     SetBlurEffect(i64),
     SetMsEf(i64),
@@ -241,6 +242,7 @@ pub enum SettingsWidgetKind {
     Heading { text: String },
     Note { text: String },
     Version { text: String },
+    Hint { text: String },
     Section(String),
     InputRow { label: String },
     Text(String),
@@ -285,12 +287,22 @@ pub struct FlipAnim {
     pub dur_ms: u64,
 }
 
+/// 设置面板自定义下拉浮层（替代原生 select）
+#[derive(Clone, Debug)]
+pub struct SelectPopup {
+    pub key: String,
+    pub list: Rect,
+    /// (value, label, 选项矩形)
+    pub items: Vec<(String, String, Rect)>,
+    pub hover: Option<usize>,
+}
+
 pub struct TidyApp {
     pub focus_handle: FocusHandle,
     pub _subs: Vec<Subscription>,
     pub search_input: Entity<TextInput>,
     pub dialog_input: Entity<TextInput>,
-    pub hotkey_input: Entity<TextInput>,
+    pub dialog_search_input: Entity<TextInput>,
     pub cfg: Config,
     pub palette: Palette,
     pub view: ViewMode,
@@ -301,6 +313,8 @@ pub struct TidyApp {
     pub categories: Vec<(String, usize)>,
     pub current_class: String,
     pub search_query: String,
+    /// 分类设置对话框内的搜索词（仅用于对话框列表过滤）
+    pub category_search: String,
     pub selected: HashSet<String>,
     pub selection_anchor: Option<String>,
     pub scroll_y: f32,
@@ -331,11 +345,23 @@ pub struct TidyApp {
     pub needs_focus_dialog: bool,
     pub needs_focus_root: bool,
     pub dialog_error: Option<String>,
-    pub needs_hotkey_prefill: bool,
+    /// 组合热键录制状态（点击输入框进入，按主键提交）
+    pub hk_capturing: bool,
+    pub hk_keys: Vec<String>,
     pub show_pending: bool,
-    pub applied_blur: Option<bool>,
+    /// 上次应用的窗口背景外观（0=Opaque, 1=Transparent, 2=Blurred）
+    pub applied_appearance: Option<u8>,
     /// 当前展开子菜单的主菜单项下标
     pub submenu_parent: Option<usize>,
+    /// 背景图渲染路径与缓存键（blur 后的缓存图或原图）
+    pub bg_render_path: Option<String>,
+    pub bg_cache_key: Option<(String, i64)>,
+    /// 单击延迟打开（200ms 内再次点击算双击，对齐原版 CLICK_DELAY）
+    pub pending_click: Option<(Instant, usize)>,
+    /// 设置面板展开的下拉浮层
+    pub select_popup: Option<SelectPopup>,
+    /// 自定义主题编辑器
+    pub theme_editor: Option<crate::theme_editor::ThemeEditorState>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -348,6 +374,8 @@ pub enum HoverState {
     Setting(usize),
     DialogRow(usize),
     DialogButton(&'static str),
+    ThemeCard(String),
+    ThemeEdit(String),
 }
 
 // ===== 面板几何（物理像素，与 easyDesktop-tauri 公式保持一致） =====
@@ -534,11 +562,11 @@ fn slide_thread(hwnd: isize, from: (i32, i32), to: (i32, i32), dur_ms: u64, exit
 impl TidyApp {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let cfg = config::get();
-        let palette = Palette::for_theme(&cfg.theme);
+        let palette = Palette::for_config(&cfg);
         let view = if cfg.view == "list" { ViewMode::List } else { ViewMode::Grid };
         let search_input = cx.new(|cx| TextInput::new("搜索...", cx));
         let dialog_input = cx.new(|cx| TextInput::new("请输入名称", cx));
-        let hotkey_input = cx.new(|cx| TextInput::new("win+alt+z", cx));
+        let dialog_search_input = cx.new(|cx| TextInput::new("搜索...", cx));
 
         let sub = cx.observe(&search_input, |this: &mut Self, input, cx| {
             let q = input.read(cx).text();
@@ -549,13 +577,27 @@ impl TidyApp {
                 cx.notify();
             }
         });
+        let sub2 = cx.observe(&dialog_search_input, |this: &mut Self, input, cx| {
+            let q = input.read(cx).text();
+            if this.category_search != q {
+                this.category_search = q;
+                if let Some(d) = this.dialog.as_mut() {
+                    match &mut d.kind {
+                        DialogKind::NewCategory { scroll, .. }
+                        | DialogKind::EditCategory { scroll, .. } => *scroll = 0.0,
+                        _ => {}
+                    }
+                }
+                cx.notify();
+            }
+        });
 
         let mut app = TidyApp {
             focus_handle: cx.focus_handle(),
-            _subs: vec![sub],
+            _subs: vec![sub, sub2],
             search_input,
             dialog_input,
-            hotkey_input,
+            dialog_search_input,
             cfg,
             palette,
             view,
@@ -565,6 +607,7 @@ impl TidyApp {
             categories: Vec::new(),
             current_class: "全部".to_string(),
             search_query: String::new(),
+            category_search: String::new(),
             selected: HashSet::new(),
             selection_anchor: None,
             scroll_y: 0.0,
@@ -595,10 +638,16 @@ impl TidyApp {
             needs_focus_dialog: false,
             needs_focus_root: false,
             dialog_error: None,
-            needs_hotkey_prefill: false,
+            hk_capturing: false,
+            hk_keys: Vec::new(),
             show_pending: false,
-            applied_blur: None,
+            applied_appearance: None,
             submenu_parent: None,
+            bg_render_path: None,
+            bg_cache_key: None,
+            pending_click: None,
+            select_popup: None,
+            theme_editor: None,
         };
 
         app.reload_all();
@@ -720,6 +769,17 @@ impl TidyApp {
             }
         }
 
+        // 4.5 单击延迟打开（超过 200ms 未形成双击则打开项目）
+        if let Some((t, v)) = self.pending_click {
+            if t.elapsed().as_millis() >= 200 {
+                self.pending_click = None;
+                if self.dialog.is_none() && !self.settings_open && self.menu.is_none() {
+                    self.open_item(v, cx);
+                    dirty = true;
+                }
+            }
+        }
+
         // 5. 动画清理与拖动自动滚动
         let before = self.anims.len();
         self.anims
@@ -814,7 +874,11 @@ impl TidyApp {
     }
 
     pub fn is_locked(&self) -> bool {
-        self.settings_open || self.dialog.is_some() || self.menu.is_some() || self.marquee.is_some()
+        self.settings_open
+            || self.dialog.is_some()
+            || self.menu.is_some()
+            || self.marquee.is_some()
+            || self.theme_editor.is_some()
     }
 
     pub fn show_panel(&mut self, cx: &mut Context<Self>) {
@@ -861,11 +925,17 @@ impl TidyApp {
         self.visible_window = false;
         self.show_pending = false;
         self.corner_armed = false;
+        self.pending_click = None;
+        self.category_search.clear();
+        self.hk_capturing = false;
+        self.hk_keys.clear();
         self.press = None;
         self.marquee = None;
         self.menu = None;
         self.dialog = None;
         self.settings_open = false;
+        self.select_popup = None;
+        self.theme_editor = None;
         self.selected.clear();
         self.scroll_y = 0.0;
         let Some(hwnd) = self.hwnd() else {
@@ -882,6 +952,23 @@ impl TidyApp {
             }
         });
         crate::logging::info("window", "hide: 面板滑出");
+    }
+
+    /// 刷新自定义背景图的渲染路径（毛玻璃/磨砂强度变化时重建缓存）
+    pub fn refresh_bg_render(&mut self) {
+        let active = self.cfg.bg_type == "1" && self.cfg.use_bg && !self.cfg.bg.is_empty();
+        if !active {
+            self.bg_render_path = None;
+            self.bg_cache_key = None;
+            return;
+        }
+        let key = (self.cfg.bg.clone(), self.cfg.ms_ef);
+        if self.bg_cache_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.bg_cache_key = Some(key);
+        let path = crate::preview::bg_image_for(&self.cfg.bg, self.cfg.ms_ef);
+        self.bg_render_path = Some(path.to_string_lossy().to_string());
     }
 
     /// 把当前窗口尺寸与配置计算成布局；同时计算菜单/设置/对话框几何。
@@ -1088,7 +1175,7 @@ impl TidyApp {
     /// 根据配置重新加载配置/分类/当前目录内容。
     pub fn reload_all(&mut self) {
         self.cfg = config::get();
-        self.palette = Palette::for_theme(&self.cfg.theme);
+        self.palette = Palette::for_config(&self.cfg);
         self.view = if self.cfg.view == "list" { ViewMode::List } else { ViewMode::Grid };
         self.load_categories();
         self.reload_items();

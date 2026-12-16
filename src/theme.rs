@@ -1,6 +1,213 @@
-//! 主题色板与动效常量：对齐 easyDesktop 的浅色 / 深色主题（theme.css）。
+//! 主题色板与动效常量：对齐 easyDesktop 的浅色 / 深色 / 3Z / 自定义主题（theme.css）。
 
 use gpui::{rgb, Hsla};
+use serde_json::{json, Value};
+
+use crate::config::Config;
+
+/// 解析 #rrggbb / #rgb 颜色字符串为 (r, g, b)
+pub fn parse_hex_rgb(s: &str) -> (u8, u8, u8) {
+    let t = s.trim().trim_start_matches('#');
+    if t.len() >= 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&t[0..2], 16),
+            u8::from_str_radix(&t[2..4], 16),
+            u8::from_str_radix(&t[4..6], 16),
+        ) {
+            return (r, g, b);
+        }
+    } else if t.len() == 3 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&t[0..1], 16),
+            u8::from_str_radix(&t[1..2], 16),
+            u8::from_str_radix(&t[2..3], 16),
+        ) {
+            return (r * 17, g * 17, b * 17);
+        }
+    }
+    (0x66, 0x7e, 0xea)
+}
+
+pub fn parse_color(s: &str) -> Hsla {
+    let (r, g, b) = parse_hex_rgb(s);
+    rgb(((r as u32) << 16) | ((g as u32) << 8) | (b as u32)).into()
+}
+
+/// 自定义主题配置（对应原版 config.userTheme）
+#[derive(Clone, Debug)]
+pub struct CustomTheme {
+    pub primary: String,
+    pub secondary: String,
+    pub secondary_alpha: i64,
+    pub bg_type: String,
+    pub bg_color: String,
+    pub bg_gradient1: String,
+    pub bg_gradient2: String,
+    pub main_text: String,
+    pub sub_text: String,
+}
+
+impl Default for CustomTheme {
+    fn default() -> Self {
+        Self {
+            primary: "#667eea".into(),
+            secondary: "#28283c".into(),
+            secondary_alpha: 70,
+            bg_type: "gradient".into(),
+            bg_color: "#1a1a2e".into(),
+            bg_gradient1: "#1a1a2e".into(),
+            bg_gradient2: "#16213e".into(),
+            main_text: "#e0e0e0".into(),
+            sub_text: "#8a9ba8".into(),
+        }
+    }
+}
+
+impl CustomTheme {
+    pub fn from_config(cfg: &Config) -> Self {
+        let mut t = Self::default();
+        if let Some(v) = cfg.extra.get("userTheme").and_then(|v| v.as_object()) {
+            let get_s = |key: &str, dst: &mut String| {
+                if let Some(s) = v.get(key).and_then(|x| x.as_str()) {
+                    if !s.trim().is_empty() {
+                        *dst = s.to_string();
+                    }
+                }
+            };
+            get_s("primary", &mut t.primary);
+            get_s("secondary", &mut t.secondary);
+            get_s("bgType", &mut t.bg_type);
+            get_s("bgColor", &mut t.bg_color);
+            get_s("bgGradient1", &mut t.bg_gradient1);
+            get_s("bgGradient2", &mut t.bg_gradient2);
+            get_s("mainText", &mut t.main_text);
+            get_s("subText", &mut t.sub_text);
+            if let Some(a) = v.get("secondaryAlpha").and_then(|x| x.as_i64()) {
+                t.secondary_alpha = a.clamp(0, 100);
+            }
+        }
+        t
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "primary": self.primary,
+            "secondary": self.secondary,
+            "secondaryAlpha": self.secondary_alpha,
+            "bgType": self.bg_type,
+            "bgColor": self.bg_color,
+            "bgGradient1": self.bg_gradient1,
+            "bgGradient2": self.bg_gradient2,
+            "mainText": self.main_text,
+            "subText": self.sub_text,
+        })
+    }
+
+    /// 原版 12 个配色预设（06-events.js）
+    pub fn presets() -> Vec<(&'static str, &'static str, CustomTheme)> {
+        let p = |name: &'static str,
+                 title: &'static str,
+                 primary: &str,
+                 secondary: &str,
+                 alpha: i64,
+                 g1: &str,
+                 g2: &str,
+                 main_text: &str,
+                 sub_text: &str| {
+            (
+                name,
+                title,
+                CustomTheme {
+                    primary: primary.into(),
+                    secondary: secondary.into(),
+                    secondary_alpha: alpha,
+                    bg_type: "gradient".into(),
+                    bg_color: g1.into(),
+                    bg_gradient1: g1.into(),
+                    bg_gradient2: g2.into(),
+                    main_text: main_text.into(),
+                    sub_text: sub_text.into(),
+                },
+            )
+        };
+        vec![
+            p("classic-dark", "经典深色", "#667eea", "#28283c", 70, "#1a1a2e", "#16213e", "#e0e0e0", "#8a9ba8"),
+            p("ocean-blue", "海洋蓝", "#00c6ff", "#002147", 70, "#004e92", "#000428", "#ffffff", "#b0d4ff"),
+            p("forest-green", "森林绿", "#a8e063", "#1b3a2b", 75, "#134e5e", "#71b280", "#ffffff", "#d4edda"),
+            p("sunset-orange", "落日橙", "#ff9068", "#4a1d1d", 70, "#f46b45", "#eea849", "#ffffff", "#ffeadb"),
+            p("sakura-pink", "樱花粉", "#ff758c", "#4a2c3a", 70, "#ff9a9e", "#fecfef", "#ffffff", "#ffe0e6"),
+            p("midnight-purple", "深夜紫", "#9d50bb", "#240b36", 80, "#232526", "#414345", "#e0e0e0", "#a0a0a0"),
+            p("cyberpunk", "赛博朋克", "#ff00ff", "#000000", 80, "#000000", "#120458", "#00ffff", "#ff00ff"),
+            p("matcha", "清新抹茶", "#8fb9a8", "#ffffff", 40, "#fefad4", "#d4e4bc", "#2d342d", "#4e594b"),
+            p("mocha", "摩卡咖啡", "#a0785a", "#1a0f0a", 80, "#3d2b1f", "#1a0f0a", "#f5f5f5", "#d7ccc8"),
+            p("nordic", "北欧极简", "#5e81ac", "#ffffff", 50, "#eceff4", "#d8dee9", "#2e3440", "#4c566a"),
+            p("golden", "金秋时光", "#f6d365", "#4a3c1d", 70, "#f6d365", "#fda085", "#ffffff", "#ffedbc"),
+            p("deep-sea", "深海幽蓝", "#48c6ef", "#0b2d39", 85, "#0b2d39", "#000000", "#ffffff", "#6f9d98"),
+        ]
+    }
+
+    pub fn palette(&self) -> Palette {
+        let primary = parse_color(&self.primary);
+        let mut secondary = parse_color(&self.secondary);
+        secondary.a = (self.secondary_alpha as f32 / 100.0).clamp(0.0, 1.0);
+        let main = parse_color(&self.main_text);
+        let sub = parse_color(&self.sub_text);
+        let (mr, mg, mb) = parse_hex_rgb(&self.main_text);
+        let lum = 0.2126 * mr as f32 / 255.0 + 0.7152 * mg as f32 / 255.0 + 0.0722 * mb as f32 / 255.0;
+        let dark = lum > 0.5;
+        let (bg1, bg2) = if self.bg_type == "solid" {
+            (parse_color(&self.bg_color), parse_color(&self.bg_color))
+        } else {
+            (parse_color(&self.bg_gradient1), parse_color(&self.bg_gradient2))
+        };
+        let border = a(0xffffff, 0.10);
+        let mut card_hover = secondary;
+        card_hover.a = (secondary.a + 0.08).min(1.0);
+        let mut sub_dim = sub;
+        sub_dim.a = (sub.a * 0.8).max(0.5);
+        let mut accent_soft = primary;
+        accent_soft.a = 0.14;
+        let mut selected_bg = primary;
+        selected_bg.a = 0.16;
+        let mut class_active_bg = primary;
+        class_active_bg.a = 0.12;
+        let mut menu_hover = c(0xffffff);
+        menu_hover.a = 0.10;
+        let mut divider = c(0xffffff);
+        divider.a = 0.05;
+        let mut scrollbar = c(0xffffff);
+        scrollbar.a = 0.20;
+        Palette {
+            dark,
+            zzz: false,
+            bg1,
+            bg2,
+            text: main,
+            text_sub: sub,
+            text_dim: sub_dim,
+            accent: primary,
+            accent_soft,
+            panel: secondary,
+            panel_border: border,
+            card_hover,
+            card_border: border,
+            selected_bg,
+            selected_border: primary,
+            class_active: primary,
+            class_active_bg,
+            menu_bg: secondary,
+            menu_hover,
+            input_text: main,
+            overlay: a(0x000000, 0.50),
+            dialog_bg: secondary,
+            dialog_border: border,
+            badge_bg: primary,
+            badge_text: c(0xffffff),
+            divider,
+            scrollbar,
+        }
+    }
+}
 
 pub const PANEL_IN_MS: u64 = 340;
 
@@ -18,6 +225,8 @@ fn a(hex: u32, alpha: f32) -> Hsla {
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub dark: bool,
+    /// 3Z 主题（使用 zzz_bg.png 作为主背景）
+    pub zzz: bool,
     pub bg1: Hsla,
     pub bg2: Hsla,
     pub text: Hsla,
@@ -49,6 +258,7 @@ impl Palette {
     pub fn light() -> Self {
         Self {
             dark: false,
+            zzz: false,
             bg1: c(0xf5f7fa),
             bg2: c(0xe4edf5),
             text: c(0x2c3e50),
@@ -80,6 +290,7 @@ impl Palette {
     pub fn dark() -> Self {
         Self {
             dark: true,
+            zzz: false,
             bg1: c(0x1a1a2e),
             bg2: c(0x16213e),
             text: c(0xe0e0e0),
@@ -108,11 +319,51 @@ impl Palette {
         }
     }
 
-    pub fn for_theme(theme: &str) -> Self {
-        if theme == "dark" || theme == "zzz" {
-            Self::dark()
-        } else {
-            Self::light()
+    /// 3Z 主题（theme.css [data-theme="zzz"]）
+    pub fn zzz() -> Self {
+        let mut accent_soft = c(0xffffff);
+        accent_soft.a = 0.10;
+        let mut selected_bg = c(0xffffff);
+        selected_bg.a = 0.10;
+        let mut class_active_bg = c(0xffffff);
+        class_active_bg.a = 0.10;
+        Self {
+            dark: true,
+            zzz: true,
+            bg1: c(0x1a1a2e),
+            bg2: c(0x101018),
+            text: c(0xffffff),
+            text_sub: c(0xb0b0b0),
+            text_dim: c(0x9b9b9b),
+            accent: c(0xffffff),
+            accent_soft,
+            panel: a(0x34373b, 0.70),
+            panel_border: a(0xffffff, 0.10),
+            card_hover: a(0x34373b, 0.80),
+            card_border: a(0xffffff, 0.10),
+            selected_bg,
+            selected_border: c(0xffffff),
+            class_active: c(0xffffff),
+            class_active_bg,
+            menu_bg: c(0x000000),
+            menu_hover: c(0x34373b),
+            input_text: c(0xe0e0e0),
+            overlay: a(0x000000, 0.70),
+            dialog_bg: a(0x1e1e32, 0.95),
+            dialog_border: a(0xffffff, 0.10),
+            badge_bg: a(0xffffff, 0.80),
+            badge_text: c(0x1a1a2e),
+            divider: a(0xffffff, 0.08),
+            scrollbar: a(0xffffff, 0.22),
+        }
+    }
+
+    pub fn for_config(cfg: &Config) -> Self {
+        match cfg.theme.as_str() {
+            "dark" => Self::dark(),
+            "zzz" => Self::zzz(),
+            "custom" => CustomTheme::from_config(cfg).palette(),
+            _ => Self::light(),
         }
     }
 }

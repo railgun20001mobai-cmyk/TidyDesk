@@ -3,6 +3,7 @@
 mod actions;
 mod app;
 mod assets;
+mod theme_editor;
 mod bare_hotkey;
 mod config;
 mod events;

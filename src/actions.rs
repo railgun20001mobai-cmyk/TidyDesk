@@ -17,6 +17,7 @@ use crate::win32;
 pub struct DialogUI {
     pub box_rect: Rect,
     pub input: Option<Rect>,
+    pub search: Option<Rect>,
     pub list: Option<Rect>,
     pub cancel: Rect,
     pub confirm: Rect,
@@ -102,6 +103,12 @@ pub fn dialog_ui(kind: &DialogKind, w: f32, h: f32, z: f32) -> DialogUI {
                 b.w - pad_x * 2.0,
                 33.0 * z,
             ));
+            ui.search = Some(Rect::new(
+                b.right() - 20.0 * z - 168.0 * z,
+                b.y + 15.0 * z,
+                168.0 * z,
+                30.0 * z,
+            ));
             let list_y = b.y + header_h + body_pad;
             ui.list = Some(Rect::new(
                 b.x + pad_x,
@@ -178,7 +185,12 @@ pub fn category_dialog_rows(
     list_rect: Rect,
     z: f32,
 ) -> Vec<(String, String, bool, Rect)> {
-    let mut all: Vec<&FileItem> = app.items.iter().collect();
+    let q = app.category_search.trim().to_lowercase();
+    let mut all: Vec<&FileItem> = app
+        .items
+        .iter()
+        .filter(|it| q.is_empty() || it.matches(&q))
+        .collect();
     // 已选中的排最前
     all.sort_by_key(|it| if selected.contains(&it.file_path) { 0 } else { 1 });
     let pitch = 54.0 * z;
@@ -187,9 +199,6 @@ pub fn category_dialog_rows(
     for (i, it) in all.iter().enumerate() {
         let y = list_rect.y + i as f32 * pitch - scroll;
         let r = Rect::new(list_rect.x, y, list_rect.w, row_h);
-        if y + row_h <= list_rect.y || y >= list_rect.bottom() {
-            continue;
-        }
         out.push((
             it.file_path.clone(),
             if it.file_name.is_empty() { it.full_name.clone() } else { it.file_name.clone() },
@@ -200,12 +209,22 @@ pub fn category_dialog_rows(
     out
 }
 
+/// 分类对话框过滤后的条目数（用于滚动范围计算）
+pub fn category_dialog_row_count(app: &TidyApp) -> usize {
+    let q = app.category_search.trim().to_lowercase();
+    if q.is_empty() {
+        app.items.len()
+    } else {
+        app.items.iter().filter(|it| it.matches(&q)).count()
+    }
+}
+
 // ===== 配置与分类 =====
 
 impl TidyApp {
     pub fn refresh_cfg_only(&mut self) {
         self.cfg = config::get();
-        self.palette = crate::theme::Palette::for_theme(&self.cfg.theme);
+        self.palette = crate::theme::Palette::for_config(&self.cfg);
         self.view = if self.cfg.view == "list" { ViewMode::List } else { ViewMode::Grid };
     }
 
@@ -216,7 +235,7 @@ impl TidyApp {
         let entities = [
             self.search_input.clone(),
             self.dialog_input.clone(),
-            self.hotkey_input.clone(),
+            self.dialog_search_input.clone(),
         ];
         let mut changed = false;
         for (ent, target) in entities.iter().zip(targets.iter()) {
@@ -433,10 +452,10 @@ impl TidyApp {
             return;
         }
         if item.sys_app {
+            // 原版 open_sysApp 不触发面板收起
             if let Some(clsid) = &item.clsid {
                 win32::open_sys_folder(clsid);
             }
-            self.hide_panel(cx);
             return;
         }
         if item.kind == ItemKind::Dir {
@@ -444,15 +463,62 @@ impl TidyApp {
             return;
         }
         win32::shell_open(&item.file_path);
-        self.hide_panel(cx);
+        // 仅“打开文件后收起窗口”开启时收起（对齐原版 open_file 接口）
+        if self.cfg.of_s {
+            self.hide_panel(cx);
+        }
+    }
+
+    /// 双击条目：按原版 dbc_action 决定动作
+    pub fn open_item_double(&mut self, visible_idx: usize, cx: &mut Context<Self>) {
+        let Some(item) = self.item_at_visible(visible_idx).cloned() else {
+            return;
+        };
+        if item.is_group {
+            self.open_group_view(item.group_id.clone().unwrap_or_default(), item.file_name.clone(), cx);
+            return;
+        }
+        if item.sys_app {
+            if let Some(clsid) = &item.clsid {
+                win32::open_sys_folder(clsid);
+            }
+            return;
+        }
+        if item.kind == ItemKind::Dir {
+            if self.cfg.dbc_action == "1" {
+                // 打开项目所在文件夹：用资源管理器打开文件夹本身
+                win32::shell_open(&item.file_path);
+                if self.cfg.of_s {
+                    self.hide_panel(cx);
+                }
+            } else {
+                self.navigate_into(item.file_path.clone(), cx);
+            }
+            return;
+        }
+        if self.cfg.dbc_action == "1" {
+            win32::shell_show_in_explorer(&item.file_path);
+        } else {
+            win32::shell_open(&item.file_path);
+        }
+        if self.cfg.of_s {
+            self.hide_panel(cx);
+        }
     }
 
     pub fn open_path_direct(&mut self, path: &str, is_dir: bool, cx: &mut Context<Self>) {
+        // 从组视图内打开时先关闭组视图（对齐原版 handleFileAction 的 closeGroup）
+        if self.is_in_group_view() {
+            self.dialog = None;
+            self.dialog_error = None;
+        }
         if is_dir {
             self.navigate_into(path.to_string(), cx);
         } else {
             win32::shell_open(path);
-            self.hide_panel(cx);
+            if self.cfg.of_s {
+                self.hide_panel(cx);
+            }
         }
     }
 
@@ -650,7 +716,7 @@ impl TidyApp {
                 _ => {}
             },
             MenuAction::OpenLocation => {
-                if let Some(p) = self.target_path(&target) {
+                if let Some(p) = self.target_real_path(&target) {
                     win32::shell_show_in_explorer(&p);
                 }
             }
@@ -789,6 +855,16 @@ impl TidyApp {
             MenuTarget::Item(v) => self.item_at_visible(*v).map(|i| i.file_path.clone()),
             MenuTarget::GroupViewItem(p) => Some(p.clone()),
             _ => None,
+        }
+    }
+
+    /// “打开文件所在位置”优先使用快捷方式解析后的真实路径（对齐原版 realPath）
+    fn target_real_path(&self, target: &MenuTarget) -> Option<String> {
+        match target {
+            MenuTarget::Item(v) => self
+                .item_at_visible(*v)
+                .map(|i| i.real_path.clone().unwrap_or_else(|| i.file_path.clone())),
+            _ => self.target_path(target),
         }
     }
 
@@ -936,6 +1012,7 @@ impl TidyApp {
             i.set_text_silent("", cx);
             i.set_placeholder_silent("分类名", cx);
         });
+        self.reset_category_search(cx);
         self.needs_focus_dialog = true;
         self.menu = None;
         self.submenu_parent = None;
@@ -956,10 +1033,17 @@ impl TidyApp {
             i.set_text_silent(name, cx);
             i.set_placeholder_silent("分类名", cx);
         });
+        self.reset_category_search(cx);
         self.needs_focus_dialog = true;
         self.menu = None;
         self.submenu_parent = None;
         cx.notify();
+    }
+
+    /// 清空分类对话框搜索框（每次打开/关闭都清，对齐原版）
+    pub fn reset_category_search(&mut self, cx: &mut Context<Self>) {
+        self.category_search.clear();
+        self.dialog_search_input.update(cx, |i, cx| i.set_text_silent("", cx));
     }
 
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
@@ -967,11 +1051,12 @@ impl TidyApp {
         self.settings_scroll = 0.0;
         self.menu = None;
         self.dialog = None;
-        self.needs_hotkey_prefill = true;
+        self.select_popup = None;
         cx.notify();
     }
 
     pub fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reset_category_search(cx);
         self.dialog = None;
         self.dialog_error = None;
         self.needs_focus_dialog = false;
@@ -1428,37 +1513,19 @@ impl TidyApp {
     pub fn apply_settings_action(&mut self, action: SettingsAction, cx: &mut Context<Self>) {
         match action {
             SettingsAction::Close => {
-                self.apply_settings_hotkey(cx);
+                self.finish_hotkey_capture(true, cx);
                 self.settings_open = false;
                 self.settings_scroll = 0.0;
+                self.select_popup = None;
                 self.needs_focus_root = true;
             }
             SettingsAction::SetTheme(t) => {
                 config::update("theme", json!(t));
                 self.refresh_cfg_only();
             }
-            SettingsAction::CycleSelect(key) => {
-                let cur = match key {
-                    "cf_type" => self.cfg.cf_type.clone(),
-                    "corner_size" => self.cfg.corner_size.clone(),
-                    "out_cf_type" => self.cfg.out_cf_type.clone(),
-                    "outPos" => self.cfg.out_pos.clone(),
-                    "dbc_action" => self.cfg.dbc_action.clone(),
-                    "themeChangeType" => self.cfg.theme_change_type.clone(),
-                    "bgType" => self.cfg.bg_type.clone(),
-                    _ => String::new(),
-                };
-                let next = crate::settings_ui::cycle_value(key, &cur);
-                config::update(key, json!(next));
-                self.refresh_cfg_only();
-                match key {
-                    "cf_type" => {
-                        self.needs_hotkey_prefill = true;
-                        crate::hotkey::apply(&self.cfg.cf_type, &self.cfg.cf_hotkey);
-                    }
-                    "outPos" => self.reapply_window_rect(),
-                    _ => {}
-                }
+            SettingsAction::OpenSelect(_) => {}
+            SettingsAction::SetSelect(key, next) => {
+                self.apply_select_value(&key, &next, cx);
             }
             SettingsAction::SetScale(val) => {
                 let new = val.clamp(40.0, 120.0).round();
@@ -1537,6 +1604,7 @@ impl TidyApp {
             SettingsAction::ClearCache => {
                 crate::icons::clear_cache();
                 crate::preview::clear_cache();
+                self.bg_cache_key = None;
                 self.reload_items();
             }
             SettingsAction::DefaultDirDesktop => {
@@ -1580,19 +1648,36 @@ impl TidyApp {
                         .extension()
                         .map(|e| e.to_string_lossy().to_string())
                         .unwrap_or_else(|| "png".into());
-                    let dst = dir.join(format!("bg.{}", ext));
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0);
+                    let dst = dir.join(format!("bg_{}.{}", now_ms, ext));
                     if std::fs::copy(&file, &dst).is_ok() {
+                        let old = self.cfg.bg.clone();
                         let path = dst.to_string_lossy().to_string();
+                        // 原版：选完图后 ms_ef 归零并自动切回「正常」背景模式
                         config::update("use_bg", json!(true));
                         config::update("bg", json!(path));
+                        config::update("ms_ef", json!(0));
+                        config::update("bgType", json!("1"));
+                        if !old.is_empty() && old != path {
+                            let old_p = std::path::Path::new(&old);
+                            if old_p.starts_with(&dir) {
+                                let _ = std::fs::remove_file(old_p);
+                            }
+                        }
                         self.refresh_cfg_only();
+                        self.bg_cache_key = None;
                     }
                 }
             }
             SettingsAction::ResetBackground => {
                 config::update("use_bg", json!(false));
                 config::update("bg", json!(""));
+                config::update("ms_ef", json!(50));
                 self.refresh_cfg_only();
+                self.bg_cache_key = None;
             }
             SettingsAction::FitWindow => {
                 crate::logging::info("settings", "调整尺寸：可通过缩放比例与全屏模式调整窗口形态");
@@ -1601,13 +1686,130 @@ impl TidyApp {
         cx.notify();
     }
 
-    pub fn apply_settings_hotkey(&mut self, cx: &mut Context<Self>) {
-        let text = self.hotkey_input.read(cx).text();
-        if self.cfg.cf_hotkey != text {
-            config::update("cf_hotkey", json!(text.clone()));
-            self.cfg.cf_hotkey = text.clone();
-            crate::hotkey::apply(&self.cfg.cf_type, &text);
+    /// 设置下拉选中新值后落盘并执行对应后置逻辑
+    pub fn apply_select_value(&mut self, key: &str, next: &str, cx: &mut Context<Self>) {
+        config::update(key, json!(next));
+        self.refresh_cfg_only();
+        match key {
+            "cf_type" => {
+                crate::hotkey::apply(&self.cfg.cf_type, &self.cfg.cf_hotkey);
+                if next == "4" {
+                    // 选「自定义」：亮出组合热键行并直接开始录制（对齐原版）
+                    self.hk_capturing = true;
+                    self.hk_keys.clear();
+                    self.needs_focus_root = true;
+                } else {
+                    self.hk_capturing = false;
+                    self.hk_keys.clear();
+                }
+            }
+            "outPos" => self.reapply_window_rect(),
+            "bgType" => {
+                self.bg_cache_key = None;
+            }
+            _ => {}
         }
+        cx.notify();
+    }
+
+    // ===== 组合热键录制 =====
+
+    pub fn start_hotkey_capture(&mut self, cx: &mut Context<Self>) {
+        if self.hk_capturing {
+            return;
+        }
+        self.hk_capturing = true;
+        self.hk_keys.clear();
+        self.needs_focus_root = true;
+        cx.notify();
+    }
+
+    /// 结束录制：commit=true 且录到主键时保存并生效，否则恢复原值
+    pub fn finish_hotkey_capture(&mut self, commit: bool, cx: &mut Context<Self>) {
+        if !self.hk_capturing {
+            return;
+        }
+        self.hk_capturing = false;
+        let keys = std::mem::take(&mut self.hk_keys);
+        let is_mod = |k: &str| matches!(k, "ctrl" | "alt" | "shift" | "win");
+        let has_main = keys.iter().any(|k| !is_mod(k));
+        if commit && !keys.is_empty() && has_main {
+            let combo = keys.join("+");
+            config::update("cf_hotkey", json!(combo));
+            config::update("cf_type", json!("4"));
+            self.refresh_cfg_only();
+            crate::hotkey::apply(&self.cfg.cf_type, &self.cfg.cf_hotkey);
+            crate::logging::info("hotkey", format!("hotkey: 录制保存 {}", combo));
+        }
+        cx.notify();
+    }
+
+    /// 录制中按键处理（对齐原版 hkEl keydown）
+    pub fn handle_hotkey_key(&mut self, key: &str, mods: &Modifiers, cx: &mut Context<Self>) {
+        if !self.hk_capturing {
+            return;
+        }
+        let k = key.to_lowercase();
+        if k == "escape" || k == "esc" {
+            self.finish_hotkey_capture(false, cx);
+            return;
+        }
+        let is_mod_key = matches!(
+            k.as_str(),
+            "control" | "ctrl" | "alt" | "shift" | "platform" | "meta" | "super" | "win" | "cmd" | "command" | "windows"
+        );
+        if is_mod_key {
+            let name = match k.as_str() {
+                "control" | "ctrl" => "ctrl",
+                "alt" => "alt",
+                "shift" => "shift",
+                _ => "win",
+            };
+            if !self.hk_keys.iter().any(|x| x == name) {
+                self.hk_keys.push(name.to_string());
+            }
+            for (n, on) in [
+                ("ctrl", mods.control),
+                ("alt", mods.alt),
+                ("shift", mods.shift),
+                ("win", mods.platform),
+            ] {
+                if on && !self.hk_keys.iter().any(|x| x == n) {
+                    self.hk_keys.push(n.to_string());
+                }
+            }
+            cx.notify();
+            return;
+        }
+        let main = match k.as_str() {
+            " " | "space" => "space".to_string(),
+            "enter" | "return" => "enter".to_string(),
+            "tab" => "tab".to_string(),
+            "arrowup" | "up" => "up".to_string(),
+            "arrowdown" | "down" => "down".to_string(),
+            "arrowleft" | "left" => "left".to_string(),
+            "arrowright" | "right" => "right".to_string(),
+            other => other.to_string(),
+        };
+        if main.is_empty() {
+            return;
+        }
+        let mut keys: Vec<String> = Vec::new();
+        for (n, on) in [
+            ("ctrl", mods.control),
+            ("alt", mods.alt),
+            ("shift", mods.shift),
+            ("win", mods.platform),
+        ] {
+            if (on || self.hk_keys.iter().any(|x| x == n)) && !keys.iter().any(|x| x == n) {
+                keys.push(n.to_string());
+            }
+        }
+        if !keys.iter().any(|x| x == &main) {
+            keys.push(main);
+        }
+        self.hk_keys = keys;
+        self.finish_hotkey_capture(true, cx);
     }
 
     pub fn reapply_window_rect(&mut self) {

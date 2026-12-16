@@ -76,3 +76,48 @@ pub fn clear_cache() {
         }
     }
 }
+
+/// 自定义背景图：按磨砂强度生成缓存（最长边 1280、高斯模糊）避免 GPUI 直接解码大图。
+/// ms_ef <= 0 时直接返回原图路径。
+pub fn bg_image_for(path: &str, ms_ef: i64) -> PathBuf {
+    if ms_ef <= 0 {
+        return PathBuf::from(path);
+    }
+    let src = Path::new(path);
+    let Ok(meta) = fs::metadata(src) else { return PathBuf::from(path) };
+    let dir = config::data_dir().join("preview");
+    let _ = fs::create_dir_all(&dir);
+    let mut h = DefaultHasher::new();
+    path.hash(&mut h);
+    ms_ef.hash(&mut h);
+    let out = dir.join(format!("bg_{:016x}.jpg", h.finish()));
+    let need = match (fs::metadata(&out), meta.modified()) {
+        (Ok(o), Ok(st)) => match (o.modified(), Ok::<_, std::io::Error>(st)) {
+            (Ok(ot), Ok(st)) => st > ot,
+            _ => false,
+        },
+        (Ok(_), _) => false,
+        (Err(_), _) => true,
+    };
+    if !need {
+        return out;
+    }
+    let Ok(img) = image::open(src) else { return PathBuf::from(path) };
+    let max_side = 1280u32;
+    let img = if img.width() > max_side || img.height() > max_side {
+        img.resize(max_side, max_side, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let radius = (ms_ef.clamp(0, 100) as f32) * 0.28;
+    let img = if radius > 0.1 { img.blur(radius) } else { img };
+    let mut buf: Vec<u8> = Vec::new();
+    let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 85);
+    if img.write_with_encoder(enc).is_err() {
+        return PathBuf::from(path);
+    }
+    if fs::write(&out, &buf).is_err() {
+        return PathBuf::from(path);
+    }
+    out
+}

@@ -4,7 +4,7 @@ use gpui::*;
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
-use crate::actions::{category_dialog_rows, dialog_ui};
+use crate::actions::{category_dialog_row_count, category_dialog_rows, dialog_ui};
 use crate::app::*;
 use crate::config;
 use crate::files::ItemKind;
@@ -55,6 +55,15 @@ impl TidyApp {
         let x = ev.position.x.as_f32();
         let y = ev.position.y.as_f32();
         let layout = self.compute_layout(self.view_w, self.view_h);
+        // 任意新按下都取消尚未触发的单击延迟，避免双击第二次按下前旧延迟误触发
+        self.pending_click = None;
+        // 自定义主题编辑器打开时拦截全部点击
+        if self.theme_editor.is_some() {
+            if ev.button == MouseButton::Left {
+                self.handle_theme_editor_click(x, y, cx);
+            }
+            return;
+        }
         if ev.button == MouseButton::Right {
             self.handle_right_click(x, y, &layout, cx);
             return;
@@ -74,12 +83,32 @@ impl TidyApp {
         }
         // 设置面板
         if self.settings_open {
+            // 正在录制组合热键：点热键框保持录制，点别处先结束录制（对齐原版 blur 行为）
+            if self.hk_capturing {
+                let on_box = self
+                    .hotkey_input_rect(&layout)
+                    .map(|r| r.contains(x, y))
+                    .unwrap_or(false);
+                if on_box {
+                    return;
+                }
+                self.finish_hotkey_capture(true, cx);
+            }
+            // 双击自定义主题卡片打开主题编辑器
+            if ev.click_count >= 2 {
+                if let Some((id, _)) = self.settings_theme_card_hit(x, y, &layout) {
+                    if id == "custom" {
+                        self.open_theme_editor(cx);
+                        return;
+                    }
+                }
+            }
             if self.handle_settings_click(x, y, &layout, cx) {
                 return;
             }
             // 点设置面板外：关闭设置
             if !layout.settings_panel.contains(x, y) {
-                self.apply_settings_hotkey(cx);
+                self.finish_hotkey_capture(true, cx);
                 self.settings_open = false;
                 self.needs_focus_root = true;
                 window.focus(&self.focus_handle, cx);
@@ -90,14 +119,6 @@ impl TidyApp {
         // 搜索框交给 TextInput
         if layout.search.contains(x, y) {
             return;
-        }
-        // 设置里的热键输入框
-        if self.settings_open && self.cfg.cf_type == "4" {
-            if let Some(r) = self.hotkey_input_rect(&layout) {
-                if r.contains(x, y) {
-                    return;
-                }
-            }
         }
 
         // 头部
@@ -251,13 +272,14 @@ impl TidyApp {
                 cx.notify();
                 return;
             }
-            if let Some(item) = self.item_at_visible(v).cloned() {
-                if self.selected.len() > 1 {
-                    self.selected.clear();
-                    self.selected.insert(item.file_path.clone());
-                }
+            if ev.click_count >= 2 {
+                // 双击：取消单击延迟，执行双击动作（对齐原版 dbc_action）
+                self.pending_click = None;
                 let _ = window;
-                self.open_item(v, cx);
+                self.open_item_double(v, cx);
+            } else {
+                let _ = window;
+                self.pending_click = Some((Instant::now(), v));
             }
         }
         cx.notify();
@@ -266,6 +288,28 @@ impl TidyApp {
     pub fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let x = ev.position.x.as_f32();
         let y = ev.position.y.as_f32();
+        if self.theme_editor.is_some() {
+            let hover = {
+                let state = self.theme_editor.as_ref().unwrap();
+                let lay = self.editor_layout_now(state);
+                TidyApp::editor_hover_at(&lay, x, y, &state.config.bg_type)
+            };
+            if let Some(state) = self.theme_editor.as_mut() {
+                if state.hover != hover {
+                    state.hover = hover;
+                    cx.notify();
+                }
+            }
+            return;
+        }
+        if let Some(popup) = self.select_popup.as_mut() {
+            let idx = popup.items.iter().position(|(_, _, r)| r.contains(x, y));
+            if popup.hover != idx {
+                popup.hover = idx;
+                cx.notify();
+            }
+            return;
+        }
         let layout = self.compute_layout(self.view_w, self.view_h);
 
         if self.press.is_some() {
@@ -445,20 +489,7 @@ impl TidyApp {
             }
         }
         if hover.is_none() && self.settings_open {
-            if layout.settings_panel.contains(x, y) {
-                let scroll = self.settings_scroll;
-                for (i, w) in layout.settings_widgets.iter().enumerate() {
-                    let wr = Rect::new(w.rect.x, w.rect.y - scroll, w.rect.w, w.rect.h);
-                    if w.chips
-                        .iter()
-                        .any(|(r, ..)| Rect::new(r.x, r.y - scroll, r.w, r.h).contains(x, y))
-                        || wr.contains(x, y)
-                    {
-                        hover = Some(HoverState::Setting(i));
-                        break;
-                    }
-                }
-            }
+            hover = self.settings_hover_at(x, y, &layout);
         }
         if hover.is_none() {
             for (name, r) in &layout.category_rows {
@@ -503,9 +534,36 @@ impl TidyApp {
         let y = ev.position.y.as_f32();
         let layout = self.compute_layout(self.view_w, self.view_h);
 
+        // 自定义主题编辑器滚动
+        if self.theme_editor.is_some() {
+            let z = (self.cfg.scale as f32 / 100.0).clamp(0.5, 1.3);
+            let box_rect = crate::theme_editor::editor_box_rect(self.view_w, self.view_h, z);
+            if let Some(state) = self.theme_editor.as_mut() {
+                let lay = crate::theme_editor::editor_layout(
+                    box_rect,
+                    z,
+                    &state.config.bg_type,
+                    state.scroll,
+                );
+                let new = (state.scroll - dy).clamp(0.0, lay.max_scroll);
+                if (new - state.scroll).abs() > 0.01 {
+                    state.scroll = new;
+                    cx.notify();
+                }
+            }
+            return;
+        }
+
+        // 设置下拉展开时滚轮先收起浮层
+        if self.select_popup.take().is_some() {
+            cx.notify();
+            return;
+        }
+
         // 对话框滚动
         let z = layout.z;
         let down = -dy;
+        let cat_row_count = category_dialog_row_count(self) as f32;
         if let Some(d) = self.dialog.as_mut() {
             let ui = dialog_ui(&d.kind, self.view_w, self.view_h, z);
             match &mut d.kind {
@@ -515,7 +573,7 @@ impl TidyApp {
                 }
                 DialogKind::NewCategory { scroll, .. } | DialogKind::EditCategory { scroll, .. } => {
                     if let Some(list) = ui.list {
-                        let total = self.items.len() as f32 * category_pitch(z) - 10.0 * z;
+                        let total = (cat_row_count * category_pitch(z) - 10.0 * z).max(0.0);
                         let max = (total - list.h).max(0.0);
                         *scroll = (*scroll + down).clamp(0.0, max);
                     }
@@ -560,7 +618,19 @@ impl TidyApp {
     pub fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.to_lowercase();
         let mods = ev.keystroke.modifiers;
+        if self.hk_capturing {
+            self.handle_hotkey_key(&key, &mods, cx);
+            return;
+        }
         if key == "escape" {
+            if self.theme_editor.is_some() {
+                self.cancel_theme_editor(cx);
+                return;
+            }
+            if self.select_popup.take().is_some() {
+                cx.notify();
+                return;
+            }
             if self.menu.take().is_some() {
                 self.submenu_parent = None;
                 cx.notify();
@@ -679,9 +749,13 @@ impl TidyApp {
                 self.selection_anchor = Some(path.clone());
             }
         } else {
-            if !self.selected.contains(&path) {
-                self.selected.clear();
-                self.selected.insert(path.clone());
+            // 原版：普通单击不选中条目（只清空已有选中与搜索），延迟 200ms 后打开
+            self.selected.clear();
+            if !self.search_query.is_empty() {
+                self.search_query.clear();
+                self.search_input.update(cx, |i, cx| i.set_text_silent("", cx));
+                self.recompute_visible();
+                self.scroll_y = 0.0;
             }
             self.selection_anchor = Some(path.clone());
         }
@@ -790,6 +864,11 @@ impl TidyApp {
         }
         if self.settings_open {
             if layout.settings_panel.contains(x, y) {
+                if let Some((id, _)) = self.settings_theme_card_hit(x, y, layout) {
+                    if id == "custom" {
+                        self.open_theme_editor(cx);
+                    }
+                }
                 return;
             }
             self.settings_open = false;
@@ -951,6 +1030,11 @@ impl TidyApp {
                 }
                 if let Some(input) = ui.input {
                     if input.contains(x, y) {
+                        return;
+                    }
+                }
+                if let Some(sr) = ui.search {
+                    if sr.contains(x, y) {
                         return;
                     }
                 }

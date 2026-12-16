@@ -39,6 +39,7 @@ pub const FA_TIMES_CIRCLE: u32 = 0xf057;
 pub const FA_MINUS_CIRCLE: u32 = 0xf056;
 pub const FA_CLOCK: u32 = 0xf017;
 pub const FA_ARROW_UP: u32 = 0xf062;
+pub const FA_ARROW_RIGHT: u32 = 0xf061;
 pub const FA_LIST: u32 = 0xf03a;
 pub const FA_TH_LARGE: u32 = 0xf009;
 pub const FA_COG: u32 = 0xf013;
@@ -1026,19 +1027,34 @@ impl TidyApp {
             | DialogKind::ConfirmDeleteGroup { .. } => 15.0 * z,
             DialogKind::About => 12.0 * z,
         };
-        out.push(
-            div()
-                .absolute()
-                .left(px(b.x))
-                .top(px(b.y))
-                .w(px(b.w))
-                .h(px(b.h))
-                .rounded(px(radius))
-                .bg(pal.dialog_bg)
-                .shadow_lg()
-                .overflow_hidden()
-                .into_any_element(),
-        );
+        let use_zzz_bg = pal.zzz && !matches!(dlg.kind, DialogKind::DeleteFile { .. });
+        let mut shell = div()
+            .absolute()
+            .left(px(b.x))
+            .top(px(b.y))
+            .w(px(b.w))
+            .h(px(b.h))
+            .rounded(px(radius))
+            .bg(if use_zzz_bg { TRANSPARENT } else { pal.dialog_bg })
+            .shadow_lg()
+            .overflow_hidden();
+        if use_zzz_bg {
+            shell = shell.child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(0.0))
+                    .w(px(b.w))
+                    .h(px(b.h))
+                    .child(
+                        img("zzz_bg.png")
+                            .w(px(b.w))
+                            .h(px(b.h))
+                            .object_fit(ObjectFit::Cover),
+                    ),
+            );
+        }
+        out.push(shell.into_any_element());
 
         // 常用按钮配色
         let cancel_bg = if pal.dark { hsla(0xffffff, 0.10) } else { hs(0xf0f0f0) };
@@ -1333,26 +1349,27 @@ impl TidyApp {
                         .child("分类设置")
                         .into_any_element(),
                 );
-                let search_w = 168.0 * z;
-                out.push(
-                    div()
-                        .absolute()
-                        .left(px(b.right() - 20.0 * z - search_w))
-                        .top(px(b.y + 15.0 * z))
-                        .w(px(search_w))
-                        .h(px(30.0 * z))
-                        .rounded(px(8.0 * z))
-                        .bg(if pal.dark { pal.panel } else { hsla(0xffffff, 0.70) })
-                        .border_1()
-                        .border_color(if pal.dark { pal.panel_border } else { TRANSPARENT })
-                        .flex()
-                        .items_center()
-                        .px(px(12.0 * z))
-                        .text_size(px(14.0 * z))
-                        .text_color(pal.text_sub)
-                        .child("搜索...")
-                        .into_any_element(),
-                );
+                if let Some(sr) = ui.search {
+                    out.push(
+                        div()
+                            .absolute()
+                            .left(px(sr.x))
+                            .top(px(sr.y))
+                            .w(px(sr.w))
+                            .h(px(sr.h))
+                            .rounded(px(8.0 * z))
+                            .bg(if pal.dark { pal.panel } else { hsla(0xffffff, 0.70) })
+                            .border_1()
+                            .border_color(if pal.dark { pal.panel_border } else { TRANSPARENT })
+                            .flex()
+                            .items_center()
+                            .px(px(10.0 * z))
+                            .text_size(px(14.0 * z))
+                            .text_color(pal.text)
+                            .child(self.dialog_search_input.clone())
+                            .into_any_element(),
+                    );
+                }
                 // 分类名输入框
                 if let Some(ir) = ui.input {
                     let bg = if pal.dark { hs(0xe1e4e6) } else { hs(0xffffff) };
@@ -1731,26 +1748,91 @@ impl Render for TidyApp {
             window.focus(&self.focus_handle, cx);
             self.needs_focus_root = false;
         }
-        if self.needs_hotkey_prefill {
-            let t = self.cfg.cf_hotkey.clone();
-            self.hotkey_input.update(cx, |i, cx| i.set_text_silent(&t, cx));
-            self.needs_hotkey_prefill = false;
-        }
         if self.settings_open {
             self.settings_scroll = self.settings_scroll.clamp(0.0, layout.settings_max_scroll);
         }
 
-        if self.applied_blur != Some(self.cfg.blur_bg) {
-            self.applied_blur = Some(self.cfg.blur_bg);
-            window.set_background_appearance(if self.cfg.blur_bg {
-                WindowBackgroundAppearance::Blurred
-            } else {
-                WindowBackgroundAppearance::Opaque
+        // 背景模式（对齐原版 applyGlassSettings / load_bgType）：
+        // 1 正常 = 主题渐变（可叠自定义背景图）；2 透明 = 全透/浅色薄纱；3 半透明增强 = 主题色半透明贴面
+        let bg_normal = self.cfg.bg_type == "1";
+        let glass_on = self.cfg.blur_bg && !bg_normal;
+        let strength = (100 - self.cfg.blur_effect).clamp(10, 100) as f32;
+        let light_theme = self.cfg.theme == "light";
+        let want_appearance: u8 = if self.cfg.blur_bg {
+            2
+        } else if bg_normal {
+            0
+        } else {
+            1
+        };
+        if self.applied_appearance != Some(want_appearance) {
+            self.applied_appearance = Some(want_appearance);
+            window.set_background_appearance(match want_appearance {
+                2 => WindowBackgroundAppearance::Blurred,
+                1 => WindowBackgroundAppearance::Transparent,
+                _ => WindowBackgroundAppearance::Opaque,
             });
         }
-        let bg_alpha = if self.cfg.blur_bg { 0.88 } else { 1.0 };
+        self.refresh_bg_render();
+        let has_custom_bg = bg_normal && self.cfg.use_bg && !self.cfg.bg.is_empty() && self.bg_render_path.is_some();
+        let zzz_bg = bg_normal && self.cfg.theme == "zzz" && !has_custom_bg;
+        let solid_bg: Hsla = if bg_normal {
+            TRANSPARENT
+        } else if self.cfg.bg_type == "2" {
+            let a = if glass_on {
+                (0.26 + (strength - 50.0) * 0.0068).clamp(0.0, 0.6)
+            } else {
+                0.0
+            };
+            if light_theme { hsla(0xffffff, a) } else { hsla(0x000000, a) }
+        } else {
+            let a = if glass_on {
+                (0.30 + (strength - 50.0) * 0.008).clamp(0.02, 0.72)
+            } else {
+                0.30
+            };
+            if light_theme { hsla(0xffffff, a) } else { hsla(0x000000, a) }
+        };
         let pal = self.palette;
         let mut children: Vec<AnyElement> = Vec::new();
+        if bg_normal {
+            if self.cfg.use_bg && !self.cfg.bg.is_empty() {
+                if let Some(bp) = &self.bg_render_path {
+                    children.push(
+                        div()
+                            .absolute()
+                            .left(px(0.0))
+                            .top(px(0.0))
+                            .w(px(layout.w))
+                            .h(px(layout.h))
+                            .child(
+                                img(PathBuf::from(bp))
+                                    .w(px(layout.w))
+                                    .h(px(layout.h))
+                                    .object_fit(ObjectFit::Cover),
+                            )
+                            .into_any_element(),
+                    );
+                }
+            } else if self.cfg.theme == "zzz" {
+                // 3Z 主题：主背景为内嵌 zzz_bg.png（对应 --bg-gradient: url('/theme/zzz_bg.png')）
+                children.push(
+                    div()
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(0.0))
+                        .w(px(layout.w))
+                        .h(px(layout.h))
+                        .child(
+                            img("zzz_bg.png")
+                                .w(px(layout.w))
+                                .h(px(layout.h))
+                                .object_fit(ObjectFit::Cover),
+                        )
+                        .into_any_element(),
+                );
+            }
+        }
         children.extend(self.render_header(&layout, &pal, cx));
         children.extend(self.render_sidebar(&layout, &pal));
         children.push(self.render_content(&layout, &pal));
@@ -1765,6 +1847,14 @@ impl Render for TidyApp {
         }
         if self.settings_open {
             children.extend(self.render_settings_modal(&layout, &pal));
+            if let Some(popup) = self.render_select_popup(&layout, &pal) {
+                children.push(popup);
+            }
+        }
+        if self.theme_editor.is_some() {
+            if let Some(editor) = self.render_theme_editor(&layout, &pal) {
+                children.push(editor);
+            }
         }
         if self.dialog.is_some() {
             children.extend(self.render_dialog(&layout, &pal, cx));
@@ -1773,20 +1863,28 @@ impl Render for TidyApp {
             children.push(menu);
         }
 
-        div()
+        let root = div()
             .id("tidydesk-root")
             .relative()
             .size_full()
             .rounded(px(10.0))
             .overflow_hidden()
             .font_family("Microsoft YaHei")
-            .bg(linear_gradient(
-                135.0,
-                linear_color_stop(pal.bg1.opacity(bg_alpha), 0.0),
-                linear_color_stop(pal.bg2.opacity(bg_alpha), 1.0),
-            ))
-            .text_color(pal.text)
-            .track_focus(&self.focus_handle)
+            .text_color(pal.text);
+        let root = if bg_normal {
+            if has_custom_bg || zzz_bg {
+                root.bg(TRANSPARENT)
+            } else {
+                root.bg(linear_gradient(
+                    135.0,
+                    linear_color_stop(pal.bg1, 0.0),
+                    linear_color_stop(pal.bg2, 1.0),
+                ))
+            }
+        } else {
+            root.bg(solid_bg)
+        };
+        root.track_focus(&self.focus_handle)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
