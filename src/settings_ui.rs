@@ -780,7 +780,7 @@ impl TidyApp {
                                 .into_any_element(),
                         );
                     }
-                    // 原版开关 knob 过渡：200ms ease-enter；GPUI 无法做颜色插值，用 accent 叠层透明度过渡
+                    // 开关 knob 过渡：240ms ease-enter；GPUI 无法做颜色插值，用 accent 叠层透明度过渡
                     let tv = if let Some((t, from, to)) = self.toggle_anims.get(label) {
                         let e = crate::motion::ease_enter(crate::motion::progress_ms(
                             *t,

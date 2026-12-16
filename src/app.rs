@@ -334,6 +334,8 @@ pub struct PageAnim {
     pub from_alpha: f32,
     /// 起始水平偏移（单位：z，乘 layout.z 后为像素）
     pub from_dx: f32,
+    /// 本段动效时长（毫秒）：点击切换 230ms，滚轮快速切换为更短的轻量缓冲
+    pub dur_ms: f32,
 }
 
 /// 主内容区滚动条拖拽状态
@@ -360,7 +362,7 @@ pub struct SliderDrag {
     pub kind: SliderKind,
 }
 
-/// 单条目的 hover 过渡（卡片上移 150ms / 图标放大 200ms）
+/// 单条目的 hover 过渡（卡片上移 180ms / 图标放大 240ms）
 #[derive(Clone, Debug)]
 pub struct HoverAnim {
     pub start: Instant,
@@ -478,8 +480,9 @@ pub struct TidyApp {
     pub settings_slider_drag: Option<SliderDrag>,
     /// 分类栏选中高亮框切换动画
     pub cat_anim: Option<CatHighlightAnim>,
-    /// 侧栏分类上一次滚轮事件的时刻：用于判定一次连续滚动动作，一次动作只切一个分类
-    pub sidebar_wheel_last_at: Option<Instant>,
+    /// 侧栏滚轮累计行数：同一刻度被拆成多个小增量事件时凑满一格才切一次，
+    /// 单次事件增量再大也只切一格并清零（不设时间节流，快速操作全部响应）
+    pub sidebar_wheel_accum: f32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -803,7 +806,7 @@ impl TidyApp {
             scroll_drag: None,
             settings_slider_drag: None,
             cat_anim: None,
-            sidebar_wheel_last_at: None,
+            sidebar_wheel_accum: 0.0,
         };
 
         app.reload_all();
@@ -910,7 +913,7 @@ impl TidyApp {
 
         // 4. 分类/目录切换进场动效计时（内容已即时切换，动画只负责淡入与归位）
         if let Some(a) = &self.page_in {
-            if a.start.elapsed().as_secs_f32() * 1000.0 >= crate::motion::DUR_PAGE_IN {
+            if a.start.elapsed().as_secs_f32() * 1000.0 >= a.dur_ms {
                 self.page_in = None;
                 dirty = true;
             }
@@ -1242,7 +1245,7 @@ impl TidyApp {
         self.scroll_drag = None;
         self.settings_slider_drag = None;
         self.cat_anim = None;
-        self.sidebar_wheel_last_at = None;
+        self.sidebar_wheel_accum = 0.0;
         self.hover_anims.clear();
         self.toggle_anims.clear();
         self.dialog_open_at = None;

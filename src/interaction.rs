@@ -749,26 +749,33 @@ impl TidyApp {
             if names.is_empty() || wheel_lines == 0.0 {
                 return;
             }
-            let now = Instant::now();
-            // 一次连续的滚动动作只切一个分类，与单次滚动幅度无关：
-            // 只要距离上一次侧栏滚轮事件不足 150ms，就仍算同一次动作，后续事件只续期不切换；
-            // 停下来超过 150ms 后再滚才算新的一次动作（高精度/惯性滚轮拆出的连续事件也会合并）。
-            if let Some(t) = self.sidebar_wheel_last_at {
-                let gap = now.duration_since(t);
-                self.sidebar_wheel_last_at = Some(now);
-                if gap < std::time::Duration::from_millis(150) {
-                    return;
-                }
-            } else {
-                self.sidebar_wheel_last_at = Some(now);
+            // 不做时间节流：快速滚动/上下交替的每一次滚轮动作都必须响应，不能略过。
+            // 只按系统滚轮刻度累计判断是否满一格：
+            // - 高精度滚轮把一格拆成多个小增量事件时，凑满一格才切，不会轻滚跳好几格；
+            // - 单次事件增量再大也只切一格并清零多余增量（一次滚动只切一栏）；
+            // - 反向滚动时丢弃未满一格的残余累计，避免方向错乱。
+            let notch = crate::win32::wheel_scroll_lines().max(1.0);
+            if self.sidebar_wheel_accum != 0.0
+                && self.sidebar_wheel_accum.signum() != -wheel_lines.signum()
+            {
+                self.sidebar_wheel_accum = 0.0;
             }
+            self.sidebar_wheel_accum += -wheel_lines;
+            if self.sidebar_wheel_accum.abs() + 1e-3 < notch {
+                return;
+            }
+            let dir = if self.sidebar_wheel_accum > 0.0 {
+                1.0_f32
+            } else {
+                -1.0_f32
+            };
+            self.sidebar_wheel_accum = 0.0;
             let cur = names.iter().position(|n| n == &self.current_class).unwrap_or(0) as i32;
-            let dir = if wheel_lines > 0.0 { -1.0_f32 } else { 1.0_f32 };
             // 循环切换：最底部继续往下回到最上面（全部），最上面继续往上跳到最底部
             let n = names.len() as i32;
             let next = (cur + dir as i32).rem_euclid(n) as usize;
             if next != cur as usize {
-                self.set_class_dir(names[next].clone(), Some(dir), cx);
+                self.set_class_dir(names[next].clone(), Some(dir), true, cx);
             }
             return;
         }

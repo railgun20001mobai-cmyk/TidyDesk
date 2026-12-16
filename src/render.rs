@@ -718,7 +718,7 @@ impl TidyApp {
             .map(|p| p.dragged_paths.iter().cloned().collect())
             .unwrap_or_default();
         let origin = (layout.content.x, layout.content.y);
-        // 网格/列表切换：布局立即切换，仅做 150ms 短促淡入（连续点击时从当前透明度接续）+ 子项错峰落入
+        // 网格/列表切换：布局立即切换，仅做 180ms 短促淡入（连续点击时从当前透明度接续）+ 子项错峰落入
         let (view_alpha, view_in_start) = if let Some(a) = &self.view_anim {
             let e = crate::motion::ease_enter(crate::motion::progress_ms(
                 a.start,
@@ -744,7 +744,7 @@ impl TidyApp {
             let mut oy = 0.0;
             if let Some(a) = self.anims.get(&item.file_path) {
                 let p = (a.start.elapsed().as_secs_f32() * 1000.0 / a.dur_ms as f32).clamp(0.0, 1.0);
-                // 原版 FLIP：600ms + 进场曲线 cubic-bezier(0.2, 0, 0, 1)
+                // 原版 FLIP：720ms + 进场曲线 cubic-bezier(0.2, 0, 0, 1)
                 let e = crate::motion::ease_enter(p);
                 ox = a.dx * (1.0 - e);
                 oy = a.dy * (1.0 - e);
@@ -786,9 +786,9 @@ impl TidyApp {
                 ));
             }
         }
-        // 分类/目录切换：内容即时切换，190ms 减速淡入并从起始偏移滑回（连续滚轮时从当前状态接续）
+        // 分类/目录切换：内容即时切换，点击 230ms 进场；滚轮用 120ms 轻量缓冲
         let (page_opacity, dx) = if let Some(a) = &self.page_in {
-            let p = crate::motion::progress_ms(a.start, crate::motion::DUR_PAGE_IN);
+            let p = crate::motion::progress_ms(a.start, a.dur_ms);
             let e = crate::motion::ease_enter(p);
             (
                 a.from_alpha + (1.0 - a.from_alpha) * e,
@@ -978,7 +978,7 @@ impl TidyApp {
             Some(HoverState::SubMenu(j)) => Some(j),
             _ => None,
         };
-        // 右键菜单 quickIn：110ms 淡入 + translateY(-4px→0)
+        // 右键菜单 quickIn：130ms 淡入 + translateY(-4px→0)
         let (m_alpha, m_dy) = if let Some(t) = self.menu_open_at {
             let e = crate::motion::ease_enter(crate::motion::progress_ms(t, crate::motion::DUR_MENU));
             (e, -4.0 * z * (1.0 - e))
@@ -1770,7 +1770,7 @@ impl TidyApp {
             }
         }
         let _ = cx;
-        // 对话框弹簧进场（原版 springIn，300ms）：遮罩保持不动，容器层做透明度 + translateY 关键帧
+        // 对话框弹簧进场（原版 springIn，360ms）：遮罩保持不动，容器层做透明度 + translateY 关键帧
         if let Some(t) = self.dialog_open_at {
             let p = crate::motion::progress_ms(t, crate::motion::DUR_SPRING);
             if p < 1.0 && !out.is_empty() {
@@ -1922,7 +1922,7 @@ impl Render for TidyApp {
             }
         }
         // 主内容（头部/侧栏/文件区/拖拽层）包一层面板内容进场动效：
-        // 进场 340ms 淡入 + translateY(8px→0)；退场 240ms 淡出 + translateY(0→6px)
+        // 进场 400ms 淡入 + translateY(8px→0)；退场 280ms 淡出 + translateY(0→6px)
         let (panel_alpha, panel_dy) = if let Some((t, is_in)) = self.panel_anim {
             if is_in {
                 let e = crate::motion::ease_enter(crate::motion::progress_ms(t, crate::motion::DUR_PANEL_IN));

@@ -1,30 +1,36 @@
 //! 动效 token 与缓动函数
 //!
 //! 对照原版 `frontend/theme/frame.css` 的 `--md-motion-*`、`01-core.js` 的 `DUR`、
-//! `09-interactions.js` 的 `REORDER_MS` 与 `src/main.rs` 的面板滑动时长，保持全局节奏一致：
-//! - 非对称时长：进场比退场长（200ms / 150ms）
+//! `09-interactions.js` 的 `REORDER_MS` 与 `src/main.rs` 的面板滑动时长，保持全局节奏一致；
+//! 在规范基础上整体放慢约 20%，让动效更从容：
+//! - 非对称时长：进场比退场长（240ms / 180ms）
 //! - 强调型缓动：进场 cubic-bezier(0.2,0,0,1)，退场 cubic-bezier(0.3,0,0.8,0.15)
-//! - 松手让位 FLIP 动画 600ms 走进场曲线
+//! - 松手让位 FLIP 动画 720ms 走进场曲线
 
 use std::time::Instant;
 
-pub const DUR_ENTER: f32 = 200.0;
-pub const DUR_PANEL_MODAL: f32 = 300.0;
-pub const DUR_SPRING: f32 = 300.0;
-pub const DUR_PANEL_IN: f32 = 340.0;
-pub const DUR_PANEL_OUT: f32 = 240.0;
-pub const DUR_REORDER: f32 = 600.0;
-pub const DUR_PAGE_IN: f32 = 190.0;
+pub const DUR_ENTER: f32 = 240.0;
+pub const DUR_PANEL_MODAL: f32 = 360.0;
+pub const DUR_SPRING: f32 = 360.0;
+pub const DUR_PANEL_IN: f32 = 400.0;
+pub const DUR_PANEL_OUT: f32 = 280.0;
+pub const DUR_REORDER: f32 = 720.0;
+pub const DUR_PAGE_IN: f32 = 230.0;
+/// 侧栏滚轮切分类的轻量缓冲：每次滚动立即切换，只叠一小段淡入 + 小位移，
+/// 让快速连续/上下交替滚动也有柔和过渡，不闪烁不抽搐，同时不拖慢跟手速度。
+pub const DUR_WHEEL_SWITCH: f32 = 120.0;
+pub const WHEEL_SWITCH_FROM_ALPHA: f32 = 0.82;
+pub const WHEEL_SWITCH_FROM_DX: f32 = 10.0;
 /// 网格/列表视图切换：立即切换布局，仅对内容做短促淡入（避免长缓冲导致连点不跟手）
-pub const DUR_VIEW_FADE: f32 = 150.0;
-pub const DUR_ITEM_IN: f32 = 100.0;
-pub const ITEM_STAGGER_STEP: f32 = 6.0;
-pub const ITEM_STAGGER_MAX: f32 = 48.0;
-pub const DUR_MENU: f32 = 110.0;
+pub const DUR_VIEW_FADE: f32 = 180.0;
+pub const DUR_ITEM_IN: f32 = 120.0;
+pub const ITEM_STAGGER_STEP: f32 = 7.0;
+pub const ITEM_STAGGER_MAX: f32 = 56.0;
+pub const DUR_MENU: f32 = 130.0;
 /// 分类栏选中高亮框切换动效
-pub const DUR_CAT_HL: f32 = 160.0;
-pub const DUR_HOVER_MOVE: f32 = 150.0;
-pub const DUR_HOVER_ICON: f32 = 200.0;
+pub const DUR_CAT_HL: f32 = 190.0;
+pub const DUR_HOVER_MOVE: f32 = 180.0;
+pub const DUR_HOVER_ICON: f32 = 240.0;
 
 /// 三次贝塞尔缓动求解，与 CSS `cubic-bezier(x1,y1,x2,y2)` 数学等价。
 /// 牛顿迭代反解 x 对应的参数 t，再代入求 y。

@@ -365,12 +365,20 @@ impl TidyApp {
     }
 
     pub fn set_class(&mut self, name: String, cx: &mut Context<Self>) {
-        self.set_class_dir(name, None, cx);
+        self.set_class_dir(name, None, false, cx);
     }
 
-    /// 切换分类：内容立即生效（跟手）；若上一段进场动效未播完，则从当前透明度/位移接续，
-    /// 避免重置为 0 导致快速来回滚动时闪烁抽搐。`dir_hint` 用于滚轮循环切换时保持方向。
-    pub fn set_class_dir(&mut self, name: String, dir_hint: Option<f32>, cx: &mut Context<Self>) {
+    /// 切换分类：内容立即生效（跟手）。
+    /// - 点击切换：230ms 进场淡入 + 较大位移；若上一段未播完则从当前状态接续。
+    /// - 滚轮切换（`wheel=true`）：每次滚动立即切换，仅叠 120ms 轻量淡入 + 小位移，
+    ///   每次滚动都有可见的柔和缓冲，快速连滚/上下交替也不会闪烁抽搐。
+    pub fn set_class_dir(
+        &mut self,
+        name: String,
+        dir_hint: Option<f32>,
+        wheel: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.menu = None;
         if self.current_class == name {
             return;
@@ -380,14 +388,30 @@ impl TidyApp {
         let cur_i = names.iter().position(|n| n == &self.current_class).unwrap_or(0);
         let tgt_i = names.iter().position(|n| n == &name).unwrap_or(0);
         let dir = dir_hint.unwrap_or(if tgt_i >= cur_i { 1.0 } else { -1.0 });
-        let (from_alpha, from_dx) = if let Some(a) = &self.page_in {
-            let e = crate::motion::ease_enter(crate::motion::progress_ms(
-                a.start,
+        let (from_alpha, from_dx, dur_ms) = if wheel {
+            // 每次滚动都从固定的轻量透明度起点缓冲，保证快速连滚时每一格也有柔和过渡；
+            // 水平位移则接续上一段未播完的残余位移（不按新方向反向重置），
+            // 避免快速上下交替时内容左右来回抖动。
+            let from_dx = if let Some(a) = &self.page_in {
+                let e = crate::motion::ease_enter(crate::motion::progress_ms(a.start, a.dur_ms));
+                a.from_dx * (1.0 - e)
+            } else {
+                dir * crate::motion::WHEEL_SWITCH_FROM_DX
+            };
+            (
+                crate::motion::WHEEL_SWITCH_FROM_ALPHA,
+                from_dx,
+                crate::motion::DUR_WHEEL_SWITCH,
+            )
+        } else if let Some(a) = &self.page_in {
+            let e = crate::motion::ease_enter(crate::motion::progress_ms(a.start, a.dur_ms));
+            (
+                a.from_alpha + (1.0 - a.from_alpha) * e,
+                a.from_dx * (1.0 - e),
                 crate::motion::DUR_PAGE_IN,
-            ));
-            (a.from_alpha + (1.0 - a.from_alpha) * e, a.from_dx * (1.0 - e))
+            )
         } else {
-            (0.0, dir * 52.0)
+            (0.0, dir * 52.0, crate::motion::DUR_PAGE_IN)
         };
         // 分类栏选中高亮框：在相邻分类间滑动；首尾循环切换时改为淡入，避免跨过整列
         let layout = self.compute_layout(self.view_w, self.view_h);
@@ -440,6 +464,7 @@ impl TidyApp {
             start: Instant::now(),
             from_alpha,
             from_dx,
+            dur_ms,
         });
         cx.notify();
     }
@@ -457,6 +482,7 @@ impl TidyApp {
             start: Instant::now(),
             from_alpha: 0.0,
             from_dx: 52.0,
+            dur_ms: crate::motion::DUR_PAGE_IN,
         });
         cx.notify();
     }
@@ -476,6 +502,7 @@ impl TidyApp {
             start: Instant::now(),
             from_alpha: 0.0,
             from_dx: -52.0,
+            dur_ms: crate::motion::DUR_PAGE_IN,
         });
         cx.notify();
     }
@@ -1632,10 +1659,12 @@ impl TidyApp {
             }
             SettingsAction::ToggleAutoStart => {
                 let v = !self.cfg.auto_start;
-                config::update("auto_start", json!(v));
                 let ok = win32::set_autostart(v);
                 crate::logging::info("autostart", format!("set {} ok={}", v, ok));
-                self.cfg.auto_start = v;
+                if ok {
+                    config::update("auto_start", json!(v));
+                    self.cfg.auto_start = v;
+                }
             }
             SettingsAction::ToggleAutoStartPriority => {
                 let cur = self

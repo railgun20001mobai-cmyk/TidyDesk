@@ -53,6 +53,12 @@ fn main() {
     config::init();
 
     let cfg = config::get();
+    // 配置已开启开机自启时，启动时同步/修复 Run 项：
+    // 覆盖“迁移原版配置后尚未写过 TidyDesk 自启项”或“绿色目录移动后自启路径失效”的情况
+    if cfg.auto_start {
+        let ok = win32::set_autostart(true);
+        logging::info("autostart", format!("startup sync true ok={}", ok));
+    }
     let (tx, ty, tw, th) = target_rect(&cfg);
     let sf = win32::screen_scale_factor().max(0.5);
     let bounds = Bounds::new(

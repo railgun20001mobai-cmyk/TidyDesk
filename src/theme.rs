@@ -209,12 +209,12 @@ impl CustomTheme {
     }
 }
 
-pub const PANEL_IN_MS: u64 = 340;
+pub const PANEL_IN_MS: u64 = 400;
 
 fn c(hex: u32) -> Hsla {
     rgb(hex).into()
 }
-pub const PANEL_OUT_MS: u64 = 240;
+pub const PANEL_OUT_MS: u64 = 280;
 
 fn a(hex: u32, alpha: f32) -> Hsla {
     let mut h = c(hex);

@@ -378,6 +378,32 @@ pub fn screen_size() -> (i32, i32) {
     unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
 }
 
+/// 系统设置中每个滚轮刻度对应的滚动行数（GPUI 的滚轮事件增量已按该值换算为行）。
+/// 默认 3；整屏滚动或读取失败时回退 3。
+pub fn wheel_scroll_lines() -> f32 {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SystemParametersInfoW, SPI_GETWHEELSCROLLLINES, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    };
+    let mut value: u32 = 3;
+    unsafe {
+        if SystemParametersInfoW(
+            SPI_GETWHEELSCROLLLINES,
+            0,
+            Some(&mut value as *mut u32 as *mut std::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS::default(),
+        )
+        .is_err()
+        {
+            return 3.0;
+        }
+    }
+    if value == 0 || value == u32::MAX {
+        3.0
+    } else {
+        value.min(20) as f32
+    }
+}
+
 pub fn is_hidden(path: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
@@ -634,16 +660,26 @@ pub fn set_topmost(hwnd_raw: isize) {
 pub fn set_autostart(enabled: bool) -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let exe = match std::env::current_exe() {
-        Ok(p) => p,
-        Err(_) => return false,
+    const RUN_KEY: &str = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    const APPROVED_KEY: &str =
+        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+    let run_reg = |args: &[&str]| -> bool {
+        std::process::Command::new("reg")
+            .args(args)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
     };
-    let exe_str = exe.to_string_lossy().to_string();
-    let mut cmd = if enabled {
-        let mut c = std::process::Command::new("reg");
-        c.args([
+    if enabled {
+        let exe = match std::env::current_exe() {
+            Ok(p) => p,
+            Err(_) => return false,
+        };
+        let exe_str = exe.to_string_lossy().to_string();
+        let ok = run_reg(&[
             "add",
-            "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+            RUN_KEY,
             "/v",
             "TidyDesk",
             "/t",
@@ -652,22 +688,17 @@ pub fn set_autostart(enabled: bool) -> bool {
             &format!("\"{}\"", exe_str),
             "/f",
         ]);
-        c
+        if !ok {
+            return false;
+        }
+        // 清除任务管理器“启动”页可能残留的禁用标记，确保系统开机时真正启动
+        let _ = run_reg(&["delete", APPROVED_KEY, "/v", "TidyDesk", "/f"]);
+        true
     } else {
-        let mut c = std::process::Command::new("reg");
-        c.args([
-            "delete",
-            "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
-            "/v",
-            "TidyDesk",
-            "/f",
-        ]);
-        c
-    };
-    cmd.creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        let run = run_reg(&["delete", RUN_KEY, "/v", "TidyDesk", "/f"]);
+        let _ = run_reg(&["delete", APPROVED_KEY, "/v", "TidyDesk", "/f"]);
+        run
+    }
 }
 
 // ===== 系统剪贴板（CF_HDROP 文件列表） =====
