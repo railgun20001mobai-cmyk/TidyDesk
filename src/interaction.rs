@@ -206,42 +206,43 @@ impl TidyApp {
             return;
         }
 
+        // 滚动条优先于内容命中：滑块已移到内容区右侧留白，命中区不再要求落在 content 矩形内
+        if let Some(geom) = scrollbar_geom(&layout) {
+            let strip_left = layout.content.right() - 2.0 * layout.z;
+            let strip_right = layout.content.right() + 24.0 * layout.z;
+            if x >= strip_left
+                && x <= strip_right
+                && y >= geom.track_y
+                && y <= geom.track_y + geom.track_h
+            {
+                let thumb_bottom = geom.thumb.y + geom.thumb.h;
+                let grab = if y >= geom.thumb.y && y <= thumb_bottom {
+                    y - geom.thumb.y
+                } else {
+                    // 点击轨道空白处：滑块中心跳到指针位置并立即滚动
+                    let max_top = (geom.track_y + geom.track_h - geom.thumb.h).max(geom.track_y);
+                    let target_top = (y - geom.thumb.h * 0.5).clamp(geom.track_y, max_top);
+                    let ratio = if geom.track_h > geom.thumb.h {
+                        (target_top - geom.track_y) / (geom.track_h - geom.thumb.h)
+                    } else {
+                        0.0
+                    };
+                    let new_scroll = (ratio * layout.max_scroll).clamp(0.0, layout.max_scroll);
+                    if (new_scroll - self.scroll_y).abs() > 0.01 {
+                        self.scroll_y = new_scroll;
+                    }
+                    geom.thumb.h * 0.5
+                };
+                self.scroll_drag = Some(ScrollDrag { grab });
+                self.press = None;
+                self.marquee = None;
+                window.focus(&self.focus_handle, cx);
+                cx.notify();
+                return;
+            }
+        }
         // 内容区
         if layout.content.contains(x, y) {
-            // 滚动条优先于条目：按住滑块拖动或在右侧轨道按下，开始滚动拖拽
-            if let Some(geom) = scrollbar_geom(&layout) {
-                let strip_left = layout.content.right() - (14.0 * layout.z).max(10.0);
-                if x >= strip_left
-                    && x <= layout.content.right() + 2.0
-                    && y >= geom.track_y
-                    && y <= geom.track_y + geom.track_h
-                {
-                    let thumb_bottom = geom.thumb.y + geom.thumb.h;
-                    let grab = if y >= geom.thumb.y && y <= thumb_bottom {
-                        y - geom.thumb.y
-                    } else {
-                        // 点击轨道空白处：滑块中心跳到指针位置并立即滚动
-                        let max_top = (geom.track_y + geom.track_h - geom.thumb.h).max(geom.track_y);
-                        let target_top = (y - geom.thumb.h * 0.5).clamp(geom.track_y, max_top);
-                        let ratio = if geom.track_h > geom.thumb.h {
-                            (target_top - geom.track_y) / (geom.track_h - geom.thumb.h)
-                        } else {
-                            0.0
-                        };
-                        let new_scroll = (ratio * layout.max_scroll).clamp(0.0, layout.max_scroll);
-                        if (new_scroll - self.scroll_y).abs() > 0.01 {
-                            self.scroll_y = new_scroll;
-                        }
-                        geom.thumb.h * 0.5
-                    };
-                    self.scroll_drag = Some(ScrollDrag { grab });
-                    self.press = None;
-                    self.marquee = None;
-                    window.focus(&self.focus_handle, cx);
-                    cx.notify();
-                    return;
-                }
-            }
             if let Some(v) = self.hit_item(x, y, &layout) {
                 // 点星标只切换标星状态，不触发选中/打开（原版 cl_e.onclick stopPropagation）
                 if let Some(item) = self.item_at_visible(v).cloned() {

@@ -121,8 +121,10 @@ pub fn scrollbar_geom(layout: &Layout) -> Option<ScrollbarGeom> {
     };
     let y = layout.content.y + ratio * (track_h - thumb_h);
     let sb_w = (6.0 * layout.z).max(3.0);
+    // 滑块放在内容区右侧留白里（与最右列卡片留出间距，避免压住卡片悬停边框/阴影）
+    let sb_x = layout.content.right() + 6.0 * layout.z;
     Some(ScrollbarGeom {
-        thumb: Rect::new(layout.content.right() - sb_w, y, sb_w, thumb_h),
+        thumb: Rect::new(sb_x, y, sb_w, thumb_h),
         track_y: layout.content.y,
         track_h,
     })
