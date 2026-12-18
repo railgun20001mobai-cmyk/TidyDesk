@@ -4575,7 +4575,7 @@ dependencies = [
 
 [[package]]
 name = "tidydesk"
-version = "1.0.8"
+version = "1.0.9"
 dependencies = [
  "embed-resource",
  "gpui",

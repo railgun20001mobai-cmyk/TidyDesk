@@ -74,7 +74,7 @@ pub fn dialog_box_rect(kind: &DialogKind, w: f32, h: f32, z: f32) -> Rect {
         DialogKind::Rename { .. }
         | DialogKind::GroupRename { .. }
         | DialogKind::NewFile { .. }
-        | DialogKind::NewGroup => ((500.0 * z).min(w * 0.90), 207.0 * z),
+        | DialogKind::NewGroup { .. } => ((500.0 * z).min(w * 0.90), 207.0 * z),
         DialogKind::About => (380.0 * z, 200.0 * z),
     };
     let bw = bw.min((w - 20.0).max(160.0));
@@ -159,7 +159,7 @@ pub fn dialog_ui(kind: &DialogKind, w: f32, h: f32, z: f32) -> DialogUI {
         DialogKind::Rename { .. }
         | DialogKind::GroupRename { .. }
         | DialogKind::NewFile { .. }
-        | DialogKind::NewGroup => {
+        | DialogKind::NewGroup { .. } => {
             let pad = 30.0 * z;
             ui.input = Some(Rect::new(b.x + pad, b.y + 72.0 * z, b.w - pad * 2.0, 44.0 * z));
             let cw = btn_w("确认", 20.0);
@@ -851,9 +851,8 @@ impl TidyApp {
                 }
             }
             if sub.is_empty() {
-                let mut empty = Self::menu_def("暂无组，请先新建", MenuAction::Close);
-                empty.disabled = true;
-                sub.push(empty);
+                // 没有可加入的组时，直接在子菜单里新建组并自动把当前图标加入
+                sub.push(Self::menu_def("新建组", MenuAction::NewGroup));
             }
             items.push(Self::menu_def_sub("添加到组", MenuAction::Close, sub));
         }
@@ -1036,7 +1035,21 @@ impl TidyApp {
                 self.needs_focus_root = true;
             }
             MenuAction::NewGroup => {
-                self.open_new_group_dialog(cx);
+                // 从条目右键“添加到组 → 新建组”进入时，创建后自动把该条目加入新组
+                let add_paths: Vec<String> = if let Some(p) = self.target_path(&target) {
+                    let paths: Vec<String> = if self.selected.contains(&p) && self.selected.len() > 1 {
+                        self.selected_paths_ordered()
+                    } else {
+                        vec![p]
+                    };
+                    paths
+                        .into_iter()
+                        .filter(|p| files::can_join_group(p))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                self.open_new_group_dialog(add_paths, cx);
             }
             MenuAction::Paste => {
                 self.do_paste();
@@ -1196,6 +1209,10 @@ impl TidyApp {
             .and_then(|v| v.as_array_mut())
         {
             for p in paths {
+                // 系统软件伪条目与应用组伪路径不可加入应用组（右键菜单与拖拽统一在此拦截）
+                if !files::can_join_group(p) {
+                    continue;
+                }
                 if arr
                     .iter()
                     .any(|f| f.get("filePath").and_then(|v| v.as_str()) == Some(p.as_str()))
@@ -1229,8 +1246,8 @@ impl TidyApp {
         }
     }
 
-    pub fn open_new_group_dialog(&mut self, cx: &mut Context<Self>) {
-        self.set_dialog(DialogKind::NewGroup);
+    pub fn open_new_group_dialog(&mut self, add_paths: Vec<String>, cx: &mut Context<Self>) {
+        self.set_dialog(DialogKind::NewGroup { add_paths });
         self.dialog_input.update(cx, |i, cx| {
             i.set_text_silent("", cx);
             i.set_placeholder_silent("输入新文件名", cx);
@@ -1241,7 +1258,7 @@ impl TidyApp {
         cx.notify();
     }
 
-    pub fn create_group_with_name(&mut self, name: &str, cx: &mut Context<Self>) {
+    pub fn create_group_with_name(&mut self, name: &str, add_paths: &[String], cx: &mut Context<Self>) {
         let name = name.trim();
         if name.is_empty() {
             return;
@@ -1261,6 +1278,9 @@ impl TidyApp {
             o.insert(gid.clone(), json!({"name": name, "files": []}));
         }
         config::write_groups(&groups);
+        if !add_paths.is_empty() {
+            self.add_paths_to_group(&gid, add_paths);
+        }
         config::add_file_to_class(&self.current_class, &format!("__group__:{}", gid), name);
         self.dialog = None;
         self.dialog_error = None;
@@ -1470,9 +1490,9 @@ impl TidyApp {
                 window.focus(&self.focus_handle, cx);
                 cx.notify();
             }
-            DialogKind::NewGroup => {
+            DialogKind::NewGroup { add_paths } => {
                 let name = self.dialog_input.read(cx).text();
-                self.create_group_with_name(&name, cx);
+                self.create_group_with_name(&name, &add_paths, cx);
                 window.focus(&self.focus_handle, cx);
                 cx.notify();
             }

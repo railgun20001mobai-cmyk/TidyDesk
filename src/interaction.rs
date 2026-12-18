@@ -355,6 +355,8 @@ impl TidyApp {
         let Some(press) = self.press.clone() else { return };
         if press.dragging {
             if let Some(gid) = press.over_group.clone() {
+                // 投入组：add_paths_to_group 会过滤系统软件伪条目/应用组伪路径；
+                // 若拖动对象全部不可加入，则本次落在组上视为无效投放（不加入组也不改变排序）
                 self.add_paths_to_group(&gid, &press.dragged_paths);
                 self.press = None;
                 self.reload_items();
@@ -1179,7 +1181,7 @@ impl TidyApp {
                     }
                 }
             }
-            DialogKind::Rename { .. } | DialogKind::GroupRename { .. } | DialogKind::NewGroup => {
+            DialogKind::Rename { .. } | DialogKind::GroupRename { .. } | DialogKind::NewGroup { .. } => {
                 if let Some(input) = ui.input {
                     if input.contains(x, y) {
                         return;

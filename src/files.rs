@@ -401,14 +401,22 @@ pub fn grouped_paths() -> HashSet<String> {
     out
 }
 
+/// 系统软件伪条目定义（显示名, CLSID）
+pub const SYS_APP_DEFS: [(&str, &str); 3] = [
+    ("此电脑", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
+    ("控制面板", "::{26EE0668-A00A-44D7-9371-BEB064C98683}"),
+    ("回收站", "::{645FF040-5081-101B-9F08-00AA002F954E}"),
+];
+
+/// 只有真实桌面文件/文件夹/快捷方式可以加入应用组；
+/// 系统软件伪条目（此电脑/控制面板/回收站）与应用组伪路径都不可作为成员
+pub fn can_join_group(path: &str) -> bool {
+    !path.starts_with("__group__:") && !SYS_APP_DEFS.iter().any(|(name, _)| *name == path)
+}
+
 /// 系统项（此电脑 / 控制面板 / 回收站）
 pub fn sys_items() -> Vec<FileItem> {
-    let cfgs = [
-        ("此电脑", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
-        ("控制面板", "::{26EE0668-A00A-44D7-9371-BEB064C98683}"),
-        ("回收站", "::{645FF040-5081-101B-9F08-00AA002F954E}"),
-    ];
-    cfgs.iter()
+    SYS_APP_DEFS.iter()
         .map(|(name, clsid)| {
             let icon = crate::icons::icon_file(clsid, 128)
                 .map(|p| p.to_string_lossy().to_string())
@@ -891,6 +899,16 @@ mod tests {
         assert_eq!(icon_for(".txt", false), "file_icos/txt.png");
         assert_eq!(icon_for("dir", true), "file_icos/dir.png");
         assert_eq!(icon_for(".unknown", false), "file_icos/unkonw.png");
+    }
+
+    #[test]
+    fn group_membership_excludes_sys_and_group_pseudo_paths() {
+        for (name, _) in SYS_APP_DEFS {
+            assert!(!can_join_group(name));
+        }
+        assert!(!can_join_group("__group__:g1"));
+        assert!(can_join_group(r"C:\Users\x\Desktop\7-Zip.lnk"));
+        assert!(can_join_group("D:/files/doc.txt"));
     }
 
     #[test]

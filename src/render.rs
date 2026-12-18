@@ -958,7 +958,6 @@ impl TidyApp {
         let mut rows = Vec::new();
         for (i, item) in items.iter().enumerate() {
             let hovered = hover_idx == Some(i);
-            let no_icon = item.disabled && item.label.starts_with("暂无组");
             let (icon_code, icon_color, text_color) = menu_item_style(item, pal);
             let mut row = div()
                 .w_full()
@@ -970,24 +969,20 @@ impl TidyApp {
                 .bg(if hovered && !item.disabled { pal.menu_hover } else { TRANSPARENT })
                 .text_size(px(16.0 * z))
                 .text_color(if item.disabled { pal.text_dim } else { text_color });
-            if !no_icon {
-                row = row
-                    .child(
-                        div()
-                            .w(px(20.0 * z))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .child(fa_icon(
-                                icon_code,
-                                16.0 * z,
-                                if item.disabled { pal.text_dim } else { icon_color },
-                            )),
-                    )
-                    .child(div().ml(px(10.0 * z)).whitespace_nowrap().child(item.label.clone()));
-            } else {
-                row = row.child(div().whitespace_nowrap().child(item.label.clone()));
-            }
+            row = row
+                .child(
+                    div()
+                        .w(px(20.0 * z))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .child(fa_icon(
+                            icon_code,
+                            16.0 * z,
+                            if item.disabled { pal.text_dim } else { icon_color },
+                        )),
+                )
+                .child(div().ml(px(10.0 * z)).whitespace_nowrap().child(item.label.clone()));
             if !item.submenu.is_empty() {
                 row = row
                     .child(div().flex_1())
@@ -1185,7 +1180,7 @@ impl TidyApp {
             DialogKind::GroupView { .. } => 16.0 * z,
             DialogKind::Rename { .. }
             | DialogKind::GroupRename { .. }
-            | DialogKind::NewGroup
+            | DialogKind::NewGroup { .. }
             | DialogKind::NewFile { .. }
             | DialogKind::DeleteFile { .. }
             | DialogKind::ConfirmDeleteGroup { .. } => 15.0 * z,
@@ -1237,12 +1232,12 @@ impl TidyApp {
         match &dlg.kind {
             DialogKind::Rename { .. }
             | DialogKind::GroupRename { .. }
-            | DialogKind::NewGroup
+            | DialogKind::NewGroup { .. }
             | DialogKind::NewFile { .. } => {
                 let title = match &dlg.kind {
                     DialogKind::Rename { .. } => "重命名文件",
                     DialogKind::GroupRename { .. } => "重命名组",
-                    DialogKind::NewGroup => "新建组",
+                    DialogKind::NewGroup { .. } => "新建组",
                     _ => "新建文件",
                 };
                 out.push(

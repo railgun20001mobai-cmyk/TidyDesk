@@ -202,7 +202,8 @@ pub enum DialogKind {
     NewCategory { selected: HashSet<String>, scroll: f32 },
     EditCategory { original: String, selected: HashSet<String>, scroll: f32 },
     GroupRename { gid: String },
-    NewGroup,
+    /// 新建组；add_paths 非空时创建后自动把这些条目加入新组（右键“添加到组 → 新建组”）
+    NewGroup { add_paths: Vec<String> },
     NewFile { kind: files::NewFileKind },
     GroupView { gid: String, name: String, scroll: f32, selected: Option<String>, items: Vec<FileItem> },
     About,
@@ -221,7 +222,7 @@ impl DialogState {
                 | DialogKind::NewCategory { .. }
                 | DialogKind::EditCategory { .. }
                 | DialogKind::GroupRename { .. }
-                | DialogKind::NewGroup
+                | DialogKind::NewGroup { .. }
         )
     }
 }
