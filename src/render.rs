@@ -1164,7 +1164,22 @@ impl TidyApp {
         let ui = dialog_ui(&dlg.kind, layout.w, layout.h, z);
         let b = ui.box_rect;
         let is_group_view = matches!(dlg.kind, DialogKind::GroupView { .. });
+        // 组视图进场采用「横向共享轴」：240ms ease_enter，面板 X +26z→0 + 淡入，
+        // 遮罩 0→0.35；组内卡片按 120ms/7ms/上限 56ms 错峰（透明度 0.35→1、Y 8z→0）
+        let group_enter = if is_group_view {
+            self.dialog_open_at.map(|t| {
+                let e = crate::motion::ease_enter(crate::motion::progress_ms(t, crate::motion::DUR_ENTER));
+                (t, e)
+            })
+        } else {
+            None
+        };
         // 遮罩：应用组视图为 rgba(0,0,0,.35)，其余为半透明黑
+        let overlay_bg = if is_group_view {
+            hsla(0x000000, 0.35 * group_enter.map(|(_, e)| e).unwrap_or(1.0))
+        } else {
+            pal.overlay
+        };
         out.push(
             div()
                 .absolute()
@@ -1172,7 +1187,7 @@ impl TidyApp {
                 .top(px(0.0))
                 .w(px(layout.w))
                 .h(px(layout.h))
-                .bg(if is_group_view { hsla(0x000000, 0.35) } else { pal.overlay })
+                .bg(overlay_bg)
                 .into_any_element(),
         );
         let radius = match &dlg.kind {
@@ -1764,7 +1779,21 @@ impl TidyApp {
                         }
                         let item = &items[i];
                         let lx = r.x - content.x;
-                        let ly = r.y - content.y;
+                        // 卡片错峰：延迟 min(i×7ms, 56ms)，单项 120ms ease_enter；
+                        // 与网格/列表视图切换共用同一套入场节奏
+                        let (stagger_alpha, stagger_oy) = if let Some((t, _)) = group_enter {
+                            let elapsed = t.elapsed().as_secs_f32() * 1000.0;
+                            let delay = ((i as f32) * crate::motion::ITEM_STAGGER_STEP)
+                                .min(crate::motion::ITEM_STAGGER_MAX);
+                            let ip = crate::motion::clamp01(
+                                (elapsed - delay) / crate::motion::DUR_ITEM_IN,
+                            );
+                            let ie = crate::motion::ease_enter(ip);
+                            (0.35 + 0.65 * ie, 8.0 * z * (1.0 - ie))
+                        } else {
+                            (1.0, 0.0)
+                        };
+                        let ly = r.y - content.y + stagger_oy;
                         let hovered = self.hover == Some(HoverState::DialogRow(i));
                         let mut card = div()
                             .absolute()
@@ -1781,7 +1810,7 @@ impl TidyApp {
                             .border_1()
                             .border_color(if hovered { pal.card_border } else { TRANSPARENT })
                             .bg(if hovered { pal.card_hover } else { TRANSPARENT })
-                            .opacity(if hovered { 1.0 } else { 0.9 })
+                            .opacity((if hovered { 1.0 } else { 0.9 }) * stagger_alpha)
                             .cursor_pointer();
                         if hovered {
                             card = card.shadow_md();
@@ -1859,7 +1888,26 @@ impl TidyApp {
             }
         }
         let _ = cx;
-        // 对话框弹簧进场（原版 springIn，360ms）：遮罩保持不动，容器层做透明度 + translateY 关键帧
+        // 应用组视图：横向共享轴进场（X +26z→0 + 淡入，240ms ease_enter）
+        if is_group_view {
+            if let Some((_, e)) = group_enter {
+                if e < 1.0 && !out.is_empty() {
+                    let overlay = out.remove(0);
+                    let wrapped = div()
+                        .absolute()
+                        .left(px(26.0 * layout.z * (1.0 - e)))
+                        .top(px(0.0))
+                        .w(px(layout.w))
+                        .h(px(layout.h))
+                        .opacity(e)
+                        .children(out)
+                        .into_any_element();
+                    return vec![overlay, wrapped];
+                }
+            }
+            return out;
+        }
+        // 其余对话框弹簧进场（原版 springIn，360ms）：遮罩保持不动，容器层做透明度 + translateY 关键帧
         if let Some(t) = self.dialog_open_at {
             let p = crate::motion::progress_ms(t, crate::motion::DUR_SPRING);
             if p < 1.0 && !out.is_empty() {
@@ -2126,11 +2174,17 @@ impl Render for TidyApp {
                             })
                             .into_any_element(),
                     );
+                    // 组视图退场：横向共享轴向右 +12z 淡出；其余对话框保持淡出上移
+                    let (close_dx, close_dy) = if is_group_view {
+                        (12.0 * layout.z * e, 0.0)
+                    } else {
+                        (0.0, -14.0 * layout.z * e)
+                    };
                     children.push(
                         div()
                             .absolute()
-                            .left(px(0.0))
-                            .top(px(-14.0 * layout.z * e))
+                            .left(px(close_dx))
+                            .top(px(close_dy))
                             .w(px(layout.w))
                             .h(px(layout.h))
                             .opacity(alpha)
