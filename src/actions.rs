@@ -825,11 +825,11 @@ impl TidyApp {
             self.show_menu_at(pos, items, MenuTarget::Item(visible_idx), Some(gid), cx);
             return;
         }
-        // 系统软件图标（此电脑/控制面板/回收站）：只保留可实现的操作（打开）；
-        // 所在位置/复制/重命名/自定义图标/添加到组/删除对虚拟系统项不可实现，不列入菜单
+        // 系统软件图标（此电脑/控制面板/回收站）：唯一可实现的“打开”与双击等价，无需右键菜单
         if item.sys_app {
-            items.push(Self::menu_def("打开", MenuAction::Open));
-            self.show_menu_at(pos, items, MenuTarget::Item(visible_idx), None, cx);
+            self.menu = None;
+            self.submenu_parent = None;
+            cx.notify();
             return;
         }
         items.push(Self::menu_def("打开", MenuAction::Open));
@@ -1362,8 +1362,13 @@ impl TidyApp {
         };
         self.settings_scroll = 0.0;
         self.menu = None;
+        self.submenu_parent = None;
         self.dialog = None;
         self.select_popup = None;
+        // 打开设置时清除底层图标/分类的候选悬停框及过渡动画
+        self.hover = None;
+        self.hover_anims.clear();
+        self.ui_hover_anims.clear();
         cx.notify();
     }
 

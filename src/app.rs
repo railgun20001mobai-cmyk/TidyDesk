@@ -1521,6 +1521,10 @@ impl TidyApp {
 
     /// 分类/头部等非条目元素的 hover 过渡进度（0..1）
     pub fn ui_hover_value(&self, key: &str, dur: f32) -> f32 {
+        // 设置页打开时屏蔽底层分类/头部候选悬停框
+        if self.settings_open {
+            return 0.0;
+        }
         if let Some(a) = self.ui_hover_anims.get(key) {
             let e = crate::motion::ease_enter(crate::motion::progress_ms(a.start, dur));
             a.from + (a.to - a.from) * e
@@ -1538,9 +1542,9 @@ impl TidyApp {
     }
 
     pub fn is_locked(&self) -> bool {
+        // 右键菜单不锁定自动收起：菜单打开时移出面板仍会正常收起，并在 hide_panel 中清空菜单
         self.settings_open
             || self.dialog.is_some()
-            || self.menu.is_some()
             || self.marquee.is_some()
             || self.theme_editor.is_some()
             || self.fit_mode
@@ -1654,6 +1658,9 @@ impl TidyApp {
         self.press = None;
         self.marquee = None;
         self.menu = None;
+        self.submenu_parent = None;
+        self.menu_open_at = None;
+        self.hover = None;
         self.dialog = None;
         self.settings_open = false;
         self.select_popup = None;

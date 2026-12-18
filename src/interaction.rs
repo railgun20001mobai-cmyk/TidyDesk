@@ -134,6 +134,8 @@ impl TidyApp {
                 window.focus(&self.focus_handle, cx);
                 return;
             }
+            // 设置打开时点击面板内空白处也不穿透到底层图标/分类
+            return;
         }
         // 搜索框交给 TextInput
         if layout.search.contains(x, y) {
@@ -464,6 +466,13 @@ impl TidyApp {
             return;
         }
         let layout = self.compute_layout(self.view_w, self.view_h);
+
+        // 设置页打开时：只计算设置面板自身的 hover，底层图标/分类/头部候选框一律不生效
+        if self.settings_open {
+            let hover = self.settings_hover_at(x, y, &layout);
+            self.update_hover(hover, cx);
+            return;
+        }
 
         if self.press.is_some() {
             let mut press = self.press.clone().unwrap();
@@ -1061,7 +1070,11 @@ impl TidyApp {
                 }
                 return;
             }
-            self.begin_close_settings(cx);
+            // 设置页打开时右键面板外只负责收起设置，不触发底层图标/分类菜单
+            if self.settings_closing_at.is_none() {
+                self.begin_close_settings(cx);
+            }
+            return;
         }
         if self.menu.is_some() {
             self.menu = None;

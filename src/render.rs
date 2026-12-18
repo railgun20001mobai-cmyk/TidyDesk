@@ -772,9 +772,17 @@ impl TidyApp {
                     oy = a.dy * (1.0 - e);
                 }
             }
-            let hovered = matches!(self.hover, Some(HoverState::Item(v)) if v == vis);
-            let hover_card = self.hover_value(vis, crate::motion::DUR_HOVER_MOVE);
-            let hover_icon = self.hover_value(vis, crate::motion::DUR_HOVER_ICON);
+            let hovered = !self.settings_open && matches!(self.hover, Some(HoverState::Item(v)) if v == vis);
+            let hover_card = if self.settings_open {
+                0.0
+            } else {
+                self.hover_value(vis, crate::motion::DUR_HOVER_MOVE)
+            };
+            let hover_icon = if self.settings_open {
+                0.0
+            } else {
+                self.hover_value(vis, crate::motion::DUR_HOVER_ICON)
+            };
             let mut item_alpha = 1.0_f32;
             if let Some(t) = view_in_start {
                 let delay = ((pos as f32) * crate::motion::ITEM_STAGGER_STEP)
