@@ -56,36 +56,68 @@ pub fn resolve_lnk(path: &str) -> Option<String> {
     }
 }
 
-/// 用系统默认方式打开文件
-pub fn shell_open(path: &str) {
-    let wide = to_wide(path);
-    unsafe {
-        ShellExecuteW(
-            None,
-            PCWSTR::null(),
-            PCWSTR(wide.as_ptr()),
-            PCWSTR::null(),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        );
+/// 后台线程弹原生对话框时把主窗口 HWND 交给 rfd 作为 owner（保证置顶面板之上显示）
+pub struct DialogParent(pub isize);
+
+impl raw_window_handle::HasWindowHandle for DialogParent {
+    fn window_handle(
+        &self,
+    ) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
+        use raw_window_handle::{HandleError, RawWindowHandle, Win32WindowHandle, WindowHandle};
+        let hwnd = std::num::NonZeroIsize::new(self.0).ok_or(HandleError::Unavailable)?;
+        Ok(unsafe {
+            WindowHandle::borrow_raw(RawWindowHandle::Win32(Win32WindowHandle::new(hwnd)))
+        })
     }
+}
+
+impl raw_window_handle::HasDisplayHandle for DialogParent {
+    fn display_handle(
+        &self,
+    ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        use raw_window_handle::{DisplayHandle, RawDisplayHandle, WindowsDisplayHandle};
+        Ok(unsafe {
+            DisplayHandle::borrow_raw(RawDisplayHandle::Windows(WindowsDisplayHandle::new()))
+        })
+    }
+}
+
+/// 在后台线程执行 shell 打开，避免 ShellExecuteW 卡住/泵消息导致 GPUI 输入处理期间重入
+fn spawn_shell_execute(exe: String, args: String) {
+    std::thread::spawn(move || {
+        use windows::Win32::System::Com::{
+            CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+        };
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        }
+        let wide_exe = to_wide(&exe);
+        let wide_args = if args.is_empty() { None } else { Some(to_wide(&args)) };
+        unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR::null(),
+                PCWSTR(wide_exe.as_ptr()),
+                wide_args
+                    .as_ref()
+                    .map(|a| PCWSTR(a.as_ptr()))
+                    .unwrap_or(PCWSTR::null()),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            );
+            CoUninitialize();
+        }
+    });
+}
+
+/// 用系统默认方式打开文件（后台线程执行，不阻塞主界面/不触发消息循环重入）
+pub fn shell_open(path: &str) {
+    spawn_shell_execute(path.to_string(), String::new());
 }
 
 /// 在资源管理器中定位文件
 pub fn shell_show_in_explorer(path: &str) {
-    let params = format!("/select,\"{}\"", path);
-    let exe = to_wide("explorer");
-    let args = to_wide(&params);
-    unsafe {
-        ShellExecuteW(
-            None,
-            PCWSTR::null(),
-            PCWSTR(exe.as_ptr()),
-            PCWSTR(args.as_ptr()),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        );
-    }
+    spawn_shell_execute("explorer".to_string(), format!("/select,\"{}\"", path));
 }
 
 /// 弹出系统颜色选择对话框（替代原版 `<input type="color">`）
@@ -116,18 +148,7 @@ pub fn choose_color(initial: (u8, u8, u8), owner: Option<isize>) -> Option<(u8, 
 
 /// 用资源管理器打开系统文件夹（此电脑 / 控制面板 / 回收站）
 pub fn open_sys_folder(clsid: &str) {
-    let exe = to_wide("explorer.exe");
-    let arg = to_wide(clsid);
-    unsafe {
-        ShellExecuteW(
-            None,
-            PCWSTR::null(),
-            PCWSTR(exe.as_ptr()),
-            PCWSTR(arg.as_ptr()),
-            PCWSTR::null(),
-            SW_SHOWNORMAL,
-        );
-    }
+    spawn_shell_execute("explorer.exe".to_string(), clsid.to_string());
 }
 
 /// 主显示器缩放百分比（如 175）

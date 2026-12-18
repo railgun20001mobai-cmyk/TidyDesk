@@ -4,7 +4,7 @@
 use std::sync::{Mutex, OnceLock};
 
 #[allow(dead_code)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppEvent {
     /// 呼出 / 收起切换
     Toggle,
@@ -18,6 +18,14 @@ pub enum AppEvent {
     Quit,
     /// 重新扫描当前目录
     Refresh,
+    /// 后台线程原生“自定义图标”文件选择完成
+    PickCustomIconDone { path: String, src: Option<String> },
+    /// 后台线程原生“默认文件夹”选择完成
+    PickDefaultDirDone { dir: Option<String> },
+    /// 后台线程原生“背景图片”选择完成
+    PickBackgroundDone { file: Option<String> },
+    /// 后台线程原生颜色选择完成
+    ThemeColorDone { key: String, rgb: Option<(u8, u8, u8)> },
 }
 
 static QUEUE: OnceLock<Mutex<Vec<AppEvent>>> = OnceLock::new();

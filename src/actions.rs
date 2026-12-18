@@ -825,11 +825,11 @@ impl TidyApp {
             self.show_menu_at(pos, items, MenuTarget::Item(visible_idx), Some(gid), cx);
             return;
         }
-        // 原版系统应用（此电脑/控制面板/回收站）不弹右键菜单
+        // 系统软件图标（此电脑/控制面板/回收站）：只保留可实现的操作（打开）；
+        // 所在位置/复制/重命名/自定义图标/添加到组/删除对虚拟系统项不可实现，不列入菜单
         if item.sys_app {
-            self.menu = None;
-            self.submenu_parent = None;
-            cx.notify();
+            items.push(Self::menu_def("打开", MenuAction::Open));
+            self.show_menu_at(pos, items, MenuTarget::Item(visible_idx), None, cx);
             return;
         }
         items.push(Self::menu_def("打开", MenuAction::Open));
@@ -975,16 +975,7 @@ impl TidyApp {
             }
             MenuAction::CustomIcon => {
                 if let Some(p) = self.target_path(&target) {
-                    if let Some(src) = rfd::FileDialog::new()
-                        .add_filter("图片", &["png", "jpg", "jpeg", "bmp", "gif", "webp", "ico"])
-                        .pick_file()
-                    {
-                        let src_s = src.to_string_lossy().to_string();
-                        if let Some(out) = crate::icons::import_custom_icon(&src_s) {
-                            config::set_icon(&p, Some(&out.to_string_lossy()));
-                            self.reload_items();
-                        }
-                    }
+                    self.start_pick_custom_icon(p);
                 }
             }
             MenuAction::RestoreIcon => {
@@ -1056,6 +1047,126 @@ impl TidyApp {
         }
         let _ = group_gid_ctx;
         cx.notify();
+    }
+
+    /// 原生文件/颜色选择对话框统一在后台线程弹出，结果通过事件队列回主线程。
+    /// 不能在 GPUI 输入回调里同步调用：模态对话框会泵消息并与 16ms tick 的可变借用重入冲突导致卡死闪退。
+    pub fn start_pick_custom_icon(&mut self, path: String) {
+        if self.native_dialog_open {
+            return;
+        }
+        self.native_dialog_open = true;
+        let parent = self.hwnd().unwrap_or(0);
+        std::thread::spawn(move || {
+            let dlg = rfd::FileDialog::new()
+                .set_title("选择自定义图标")
+                .add_filter("图片", &["png", "jpg", "jpeg", "bmp", "gif", "webp", "ico"]);
+            let dlg = if parent > 0 {
+                dlg.set_parent(&crate::win32::DialogParent(parent))
+            } else {
+                dlg
+            };
+            let src = dlg.pick_file().map(|p| p.to_string_lossy().to_string());
+            crate::events::push(crate::events::AppEvent::PickCustomIconDone { path, src });
+        });
+    }
+
+    pub fn apply_custom_icon_result(&mut self, path: &str, src: Option<String>) {
+        if let Some(src) = src {
+            if let Some(out) = crate::icons::import_custom_icon(&src) {
+                config::set_icon(path, Some(&out.to_string_lossy()));
+                self.reload_items();
+            }
+        }
+    }
+
+    pub fn start_pick_default_dir(&mut self) {
+        if self.native_dialog_open {
+            return;
+        }
+        self.native_dialog_open = true;
+        let parent = self.hwnd().unwrap_or(0);
+        std::thread::spawn(move || {
+            let dlg = rfd::FileDialog::new().set_title("选择默认文件夹");
+            let dlg = if parent > 0 {
+                dlg.set_parent(&crate::win32::DialogParent(parent))
+            } else {
+                dlg
+            };
+            let dir = dlg.pick_folder().map(|p| p.to_string_lossy().to_string());
+            crate::events::push(crate::events::AppEvent::PickDefaultDirDone { dir });
+        });
+    }
+
+    pub fn apply_default_dir_result(&mut self, dir: PathBuf) {
+        let path = dir.to_string_lossy().to_string();
+        let name = dir
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.clone());
+        config::update("df_dir", json!(path));
+        config::update("df_dir_name", json!(name));
+        self.refresh_cfg_only();
+        self.dir_stack.clear();
+        self.current_class = "全部".into();
+        self.display_class = "全部".into();
+        self.page_flip = None;
+        self.selected.clear();
+        self.scroll_y = 0.0;
+        self.sync_scroll_target();
+        self.load_categories();
+        self.reload_items();
+    }
+
+    pub fn start_pick_background(&mut self) {
+        if self.native_dialog_open {
+            return;
+        }
+        self.native_dialog_open = true;
+        let parent = self.hwnd().unwrap_or(0);
+        std::thread::spawn(move || {
+            let dlg = rfd::FileDialog::new()
+                .set_title("选择背景图片")
+                .add_filter("图片", &["png", "jpg", "jpeg", "bmp", "webp"]);
+            let dlg = if parent > 0 {
+                dlg.set_parent(&crate::win32::DialogParent(parent))
+            } else {
+                dlg
+            };
+            let file = dlg.pick_file().map(|p| p.to_string_lossy().to_string());
+            crate::events::push(crate::events::AppEvent::PickBackgroundDone { file });
+        });
+    }
+
+    pub fn apply_background_result(&mut self, file: PathBuf) {
+        let dir = config::data_dir().join("background");
+        let _ = std::fs::create_dir_all(&dir);
+        let ext = file
+            .extension()
+            .map(|e| e.to_string_lossy().to_string())
+            .unwrap_or_else(|| "png".into());
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let dst = dir.join(format!("bg_{}.{}", now_ms, ext));
+        if std::fs::copy(&file, &dst).is_ok() {
+            let old = self.cfg.bg.clone();
+            let path = dst.to_string_lossy().to_string();
+            // 原版：选完图后 ms_ef 归零并自动切回「正常」背景模式
+            config::update("use_bg", json!(true));
+            config::update("bg", json!(path));
+            config::update("ms_ef", json!(0));
+            config::update("bgType", json!("1"));
+            if !old.is_empty() && old != path {
+                let old_p = std::path::Path::new(&old);
+                if old_p.starts_with(&dir) {
+                    let _ = std::fs::remove_file(old_p);
+                }
+            }
+            self.refresh_cfg_only();
+            self.bg_cache_key = None;
+        }
     }
 
     fn target_path(&self, target: &MenuTarget) -> Option<String> {
@@ -1903,61 +2014,10 @@ impl TidyApp {
                 self.reload_items();
             }
             SettingsAction::PickDefaultDir => {
-                if let Some(dir) = rfd::FileDialog::new().set_title("选择默认文件夹").pick_folder() {
-                    let path = dir.to_string_lossy().to_string();
-                    let name = dir
-                        .file_name()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_else(|| path.clone());
-                    config::update("df_dir", json!(path));
-                    config::update("df_dir_name", json!(name));
-                    self.refresh_cfg_only();
-                    self.dir_stack.clear();
-                    self.current_class = "全部".into();
-                    self.display_class = "全部".into();
-                    self.page_flip = None;
-                    self.selected.clear();
-                    self.scroll_y = 0.0;
-                    self.sync_scroll_target();
-                    self.load_categories();
-                    self.reload_items();
-                }
+                self.start_pick_default_dir();
             }
             SettingsAction::PickBackground => {
-                if let Some(file) = rfd::FileDialog::new()
-                    .set_title("选择背景图片")
-                    .add_filter("图片", &["png", "jpg", "jpeg", "bmp", "webp"])
-                    .pick_file()
-                {
-                    let dir = config::data_dir().join("background");
-                    let _ = std::fs::create_dir_all(&dir);
-                    let ext = file
-                        .extension()
-                        .map(|e| e.to_string_lossy().to_string())
-                        .unwrap_or_else(|| "png".into());
-                    let now_ms = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis())
-                        .unwrap_or(0);
-                    let dst = dir.join(format!("bg_{}.{}", now_ms, ext));
-                    if std::fs::copy(&file, &dst).is_ok() {
-                        let old = self.cfg.bg.clone();
-                        let path = dst.to_string_lossy().to_string();
-                        // 原版：选完图后 ms_ef 归零并自动切回「正常」背景模式
-                        config::update("use_bg", json!(true));
-                        config::update("bg", json!(path));
-                        config::update("ms_ef", json!(0));
-                        config::update("bgType", json!("1"));
-                        if !old.is_empty() && old != path {
-                            let old_p = std::path::Path::new(&old);
-                            if old_p.starts_with(&dir) {
-                                let _ = std::fs::remove_file(old_p);
-                            }
-                        }
-                        self.refresh_cfg_only();
-                        self.bg_cache_key = None;
-                    }
-                }
+                self.start_pick_background();
             }
             SettingsAction::ResetBackground => {
                 config::update("use_bg", json!(false));

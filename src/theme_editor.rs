@@ -304,6 +304,24 @@ impl TidyApp {
         }
     }
 
+    pub fn apply_theme_color_result(
+        &mut self,
+        key: &str,
+        rgb: (u8, u8, u8),
+        cx: &mut Context<Self>,
+    ) {
+        let hex = format!("#{:02x}{:02x}{:02x}", rgb.0, rgb.1, rgb.2);
+        let mut changed = false;
+        if let Some(ed) = self.theme_editor.as_mut() {
+            set_field_value(&mut ed.config, key, hex);
+            changed = true;
+        }
+        if changed {
+            self.preview_editor_palette();
+            cx.notify();
+        }
+    }
+
     pub fn handle_theme_editor_click(&mut self, x: f32, y: f32, cx: &mut Context<Self>) -> bool {
         let Some(state) = self.theme_editor.clone() else {
             return false;
@@ -332,15 +350,18 @@ impl TidyApp {
         }
         for (key, r) in color_hits {
             if r.contains(x, y) {
-                let initial = parse_hex_rgb(field_value(&state.config, key));
-                if let Some((r8, g8, b8)) = win32::choose_color(initial, self.hwnd()) {
-                    let hex = format!("#{:02x}{:02x}{:02x}", r8, g8, b8);
-                    if let Some(ed) = self.theme_editor.as_mut() {
-                        set_field_value(&mut ed.config, key, hex);
-                    }
-                    self.preview_editor_palette();
-                    cx.notify();
+                if self.native_dialog_open {
+                    return true;
                 }
+                self.native_dialog_open = true;
+                let initial = parse_hex_rgb(field_value(&state.config, key));
+                let parent = self.hwnd().unwrap_or(0);
+                let key_s = key.to_string();
+                // 原生颜色对话框放到后台线程弹，避免模态消息循环重入 GPUI tick
+                std::thread::spawn(move || {
+                    let rgb = win32::choose_color(initial, if parent > 0 { Some(parent) } else { None });
+                    crate::events::push(crate::events::AppEvent::ThemeColorDone { key: key_s, rgb });
+                });
                 return true;
             }
         }

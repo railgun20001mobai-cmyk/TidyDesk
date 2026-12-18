@@ -549,6 +549,8 @@ pub struct TidyApp {
     pub dialog_closing: Option<(DialogState, Instant)>,
     /// 设置面板关闭动画开始时刻（期间保持 settings_open 以便继续渲染退场）
     pub settings_closing_at: Option<Instant>,
+    /// 原生模态对话框（文件/颜色选择）正在后台线程打开：期间锁定自动收起
+    pub native_dialog_open: bool,
     /// 松手落位时的透明度闪动（仅视口内被拖放条目）
     pub drop_flash: HashMap<String, Instant>,
     /// 分类/头部等 UI 元素的 hover 颜色过渡
@@ -896,6 +898,7 @@ impl TidyApp {
             dialog_last_seen: None,
             dialog_closing: None,
             settings_closing_at: None,
+            native_dialog_open: false,
             drop_flash: HashMap::new(),
             ui_hover_anims: HashMap::new(),
         };
@@ -971,6 +974,28 @@ impl TidyApp {
                     cx.quit();
                 }
                 crate::events::AppEvent::Refresh => self.reload_all(),
+                crate::events::AppEvent::PickCustomIconDone { path, src } => {
+                    self.native_dialog_open = false;
+                    self.apply_custom_icon_result(&path, src);
+                }
+                crate::events::AppEvent::PickDefaultDirDone { dir } => {
+                    self.native_dialog_open = false;
+                    if let Some(dir) = dir {
+                        self.apply_default_dir_result(std::path::PathBuf::from(dir));
+                    }
+                }
+                crate::events::AppEvent::PickBackgroundDone { file } => {
+                    self.native_dialog_open = false;
+                    if let Some(file) = file {
+                        self.apply_background_result(std::path::PathBuf::from(file));
+                    }
+                }
+                crate::events::AppEvent::ThemeColorDone { key, rgb } => {
+                    self.native_dialog_open = false;
+                    if let Some(rgb) = rgb {
+                        self.apply_theme_color_result(&key, rgb, cx);
+                    }
+                }
             }
             dirty = true;
         }
@@ -1519,6 +1544,7 @@ impl TidyApp {
             || self.marquee.is_some()
             || self.theme_editor.is_some()
             || self.fit_mode
+            || self.native_dialog_open
     }
 
     pub fn show_panel(&mut self, cx: &mut Context<Self>) {
