@@ -1174,11 +1174,17 @@ impl TidyApp {
         } else {
             None
         };
-        // 遮罩：应用组视图为 rgba(0,0,0,.35)，其余为半透明黑
+        // 遮罩：应用组视图为 rgba(0,0,0,.35)，其余为半透明黑；
+        // 普通对话框遮罩随 springIn 的透明度关键帧同步淡入（不再硬切闪一下）
         let overlay_bg = if is_group_view {
             hsla(0x000000, 0.35 * group_enter.map(|(_, e)| e).unwrap_or(1.0))
         } else {
-            pal.overlay
+            let mut c = pal.overlay;
+            if let Some(t) = self.dialog_open_at {
+                let p = crate::motion::progress_ms(t, crate::motion::DUR_SPRING);
+                c.a *= crate::motion::spring_in(p).0;
+            }
+            c
         };
         out.push(
             div()
@@ -2102,23 +2108,27 @@ impl Render for TidyApp {
                 .into_any_element(),
         );
         if self.settings_open {
-            let sm = self.render_settings_modal(&layout, &pal);
-            let (s_alpha, s_dx, s_dy) = if let Some(t) = self.settings_closing_at {
+            let (s_alpha, s_overlay, s_dx, s_dy) = if let Some(t) = self.settings_closing_at {
                 // 关闭：180ms 淡出 + 上移 14px（fade-out-up 近似）
                 let e = crate::motion::ease_exit(crate::motion::progress_ms(
                     t,
                     crate::motion::DUR_EXIT,
                 ));
-                (1.0 - e, 0.0, -14.0 * layout.z * e)
+                (1.0 - e, 1.0 - e, 0.0, -14.0 * layout.z * e)
             } else if let Some(t) = self.settings_open_at {
                 let e = crate::motion::ease_enter(crate::motion::progress_ms(
                     t,
                     crate::motion::DUR_PANEL_MODAL,
                 ));
-                (e, 18.0 * layout.z * (1.0 - e), 0.0)
+                (e, e, 18.0 * layout.z * (1.0 - e), 0.0)
             } else {
-                (1.0, 0.0, 0.0)
+                (1.0, 1.0, 0.0, 0.0)
             };
+            let mut sm = self.render_settings_modal(&layout, &pal, s_overlay.max(0.0));
+            if !sm.is_empty() {
+                // 遮罩只原地淡入淡出，不跟随面板位移（避免边缘露出缝隙）
+                children.push(sm.remove(0));
+            }
             if s_alpha < 0.999 || s_dx.abs() > 0.01 || s_dy.abs() > 0.01 {
                 children.push(
                     div()

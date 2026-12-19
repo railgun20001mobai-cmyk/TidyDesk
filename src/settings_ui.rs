@@ -574,12 +574,12 @@ impl TidyApp {
         (last_bottom + 8.0 * _z - content_bottom).max(0.0)
     }
 
-    pub fn render_settings_modal(&self, layout: &Layout, pal: &Palette) -> Vec<AnyElement> {
+    pub fn render_settings_modal(&self, layout: &Layout, pal: &Palette, overlay_alpha: f32) -> Vec<AnyElement> {
         let panel = layout.settings_panel;
         let z = layout.z;
         let scroll = self.settings_scroll;
         let mut out: Vec<AnyElement> = Vec::new();
-        // 半透明遮罩
+        // 半透明遮罩（透明度由打开/关闭动画传入，只原地淡入淡出）
         out.push(
             div()
                 .absolute()
@@ -587,7 +587,7 @@ impl TidyApp {
                 .top(px(0.0))
                 .w(px(layout.w))
                 .h(px(layout.h))
-                .bg(hsa(0x000000, 0.5))
+                .bg(hsa(0x000000, 0.5 * overlay_alpha))
                 .into_any_element(),
         );
         // 模态框外壳
