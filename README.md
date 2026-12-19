@@ -5,7 +5,7 @@
 把桌面图标收进一块贴边面板，桌面本身保持干净。
 鼠标移到屏幕角落（或按自定义热键、点托盘图标）唤出面板，打开文件、进入目录、分类筛选、应用组、新建与重命名都在这一处完成。窗口/任务栏、托盘与可执行文件统一使用重新绘制的蓝底白字「TD」多尺寸图标。
 
-![license](https://img.shields.io/badge/license-GPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows-blue) ![framework](https://img.shields.io/badge/GPUI-0.3-0ea5e9) ![rust](https://img.shields.io/badge/Rust-1.100%2B-orange) ![version](https://img.shields.io/badge/version-1.2.2-blueviolet)
+![license](https://img.shields.io/badge/license-GPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows-blue) ![framework](https://img.shields.io/badge/GPUI-0.3-0ea5e9) ![rust](https://img.shields.io/badge/Rust-1.100%2B-orange) ![version](https://img.shields.io/badge/version-1.2.3-blueviolet)
 
 </div>
 
@@ -16,7 +16,7 @@ TidyDesk 是 [easyDesktop](https://github.com/vicent-yx/easyDesktop) 的**界面
 - [railgun20001mobai-cmyk/easyDesktop-tauri](https://github.com/railgun20001mobai-cmyk/easyDesktop-tauri)（Tauri 版）：由本项目作者基于原版完成的 Rust + Tauri v2 重写版，保留 WebView2 前端，GPL-3.0；TidyDesk 沿用了它验证过的功能行为、数据格式与界面资源约定。
 - TidyDesk（本仓库）：由同一作者在原版与 Tauri 版基础上，把界面层进一步改写为 GPUI 原生渲染的极低内存实现，不包含 Tauri / WebView2 / Python 运行时，GPL-3.0。
 
-## 🖼️ 界面预览
+## 🖼️ 界面预览（浅色主题）
 
 | 主面板（网格视图 + 分类栏） | 右键菜单与目标卡片高亮 |
 | --- | --- |
