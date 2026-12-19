@@ -209,6 +209,31 @@ impl CustomTheme {
     }
 }
 
+/// 「透明」模式（bgType=2）的薄纱透明度：保持原有极低可读性定位
+pub fn transparent_bg_alpha(strength: f32, glass_on: bool) -> f32 {
+    if glass_on {
+        (0.26 + (strength - 50.0) * 0.0068).clamp(0.0, 0.6)
+    } else {
+        0.0
+    }
+}
+
+/// 「半透明增强」模式（bgType=3）的贴面透明度：
+/// 可读性明确介于「正常」(1.0) 与「透明」(≤0.6) 之间，且始终比透明明显更厚；
+/// 浅色主题白纱略高于深色，随毛玻璃效果强度在合理区间内变化。
+pub fn translucent_enhanced_bg_alpha(strength: f32, glass_on: bool, light_theme: bool) -> f32 {
+    let (base, lo, hi) = if light_theme {
+        (0.62_f32, 0.48_f32, 0.84_f32)
+    } else {
+        (0.50_f32, 0.36_f32, 0.78_f32)
+    };
+    if glass_on {
+        (base + (strength - 50.0) * 0.0065).clamp(lo, hi)
+    } else {
+        base
+    }
+}
+
 pub const PANEL_IN_MS: u64 = 400;
 
 fn c(hex: u32) -> Hsla {
@@ -365,5 +390,38 @@ impl Palette {
             "custom" => CustomTheme::from_config(cfg).palette(),
             _ => Self::light(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn translucent_enhanced_readability_between_transparent_and_normal() {
+        for &light in &[false, true] {
+            for &glass in &[false, true] {
+                let mut prev = -1.0_f32;
+                for strength in (10..=100).step_by(5) {
+                    let strength = strength as f32;
+                    let enhanced = translucent_enhanced_bg_alpha(strength, glass, light);
+                    let transparent = transparent_bg_alpha(strength, glass);
+                    // 始终明显比透明更实，且仍保持半透明（低于正常的 1.0）
+                    assert!(
+                        enhanced >= transparent + 0.15,
+                        "light={light} glass={glass} s={strength} enhanced={enhanced} transparent={transparent}"
+                    );
+                    assert!(enhanced <= 0.84, "light={light} glass={glass} s={strength} enhanced={enhanced}");
+                    if glass {
+                        assert!(enhanced >= prev, "应随毛玻璃强度单调不降");
+                        prev = enhanced;
+                    }
+                }
+            }
+        }
+        // 默认毛玻璃强度 50% 时：浅色/深色半透明增强都比透明明显更可读
+        assert!((translucent_enhanced_bg_alpha(50.0, true, true) - 0.62).abs() < 1e-6);
+        assert!((translucent_enhanced_bg_alpha(50.0, true, false) - 0.50).abs() < 1e-6);
+        assert!(translucent_enhanced_bg_alpha(50.0, true, false) > transparent_bg_alpha(50.0, true) + 0.2);
     }
 }

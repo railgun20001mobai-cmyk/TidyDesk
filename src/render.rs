@@ -2036,7 +2036,8 @@ impl Render for TidyApp {
         }
 
         // 背景模式（对齐原版 applyGlassSettings / load_bgType）：
-        // 1 正常 = 主题渐变（可叠自定义背景图）；2 透明 = 全透/浅色薄纱；3 半透明增强 = 主题色半透明贴面
+        // 1 正常 = 主题渐变（可叠自定义背景图）；2 透明 = 全透/浅色薄纱；
+        // 3 半透明增强 = 较厚的半透明贴面，可读性明确介于正常与透明之间
         let bg_normal = self.cfg.bg_type == "1";
         let glass_on = self.cfg.blur_bg && !bg_normal;
         let strength = (100 - self.cfg.blur_effect).clamp(10, 100) as f32;
@@ -2062,18 +2063,10 @@ impl Render for TidyApp {
         let solid_bg: Hsla = if bg_normal {
             TRANSPARENT
         } else if self.cfg.bg_type == "2" {
-            let a = if glass_on {
-                (0.26 + (strength - 50.0) * 0.0068).clamp(0.0, 0.6)
-            } else {
-                0.0
-            };
+            let a = crate::theme::transparent_bg_alpha(strength, glass_on);
             if light_theme { hsla(0xffffff, a) } else { hsla(0x000000, a) }
         } else {
-            let a = if glass_on {
-                (0.30 + (strength - 50.0) * 0.008).clamp(0.02, 0.72)
-            } else {
-                0.30
-            };
+            let a = crate::theme::translucent_enhanced_bg_alpha(strength, glass_on, light_theme);
             if light_theme { hsla(0xffffff, a) } else { hsla(0x000000, a) }
         };
         let pal = self.palette;
