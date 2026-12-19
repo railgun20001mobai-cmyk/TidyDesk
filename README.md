@@ -5,11 +5,16 @@
 把桌面图标收进一块贴边面板，桌面本身保持干净。
 鼠标移到屏幕角落（或按自定义热键、点托盘图标）唤出面板，打开文件、进入目录、分类筛选、应用组、新建与重命名都在这一处完成。窗口/任务栏、托盘与可执行文件统一使用重新绘制的蓝底白字「TD」多尺寸图标。
 
-![license](https://img.shields.io/badge/license-GPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows-blue) ![framework](https://img.shields.io/badge/GPUI-0.3-0ea5e9) ![rust](https://img.shields.io/badge/Rust-1.100%2B-orange) ![version](https://img.shields.io/badge/version-1.2.0-blueviolet)
+![license](https://img.shields.io/badge/license-GPL--3.0-green) ![platform](https://img.shields.io/badge/platform-Windows-blue) ![framework](https://img.shields.io/badge/GPUI-0.3-0ea5e9) ![rust](https://img.shields.io/badge/Rust-1.100%2B-orange) ![version](https://img.shields.io/badge/version-1.2.1-blueviolet)
 
 </div>
 
-TidyDesk 是 [railgun20001mobai-cmyk/easyDesktop-tauri](https://github.com/railgun20001mobai-cmyk/easyDesktop-tauri) 的**下游实验项目**：功能、数据格式与交互逻辑沿用 easyDesktop-tauri（其上游为 [vicent-yx/easyDesktop](https://github.com/vicent-yx/easyDesktop)），但界面层改用 [Zed 的 GPUI 0.3](https://gpui.rs) 纯 Rust 重写，**不再使用 WebView2 / HTML / JS**，用来验证原生 GPU 渲染是否能显著降低常驻内存，同时保持一致的界面与动效。
+TidyDesk 是 [easyDesktop](https://github.com/vicent-yx/easyDesktop) 的**界面改写版**，通过 Rust + GPUI 实现极低内存占用：在保持原版界面布局、数据格式与交互逻辑的基础上，界面层改用 [Zed 的 GPUI 0.3](https://gpui.rs) 纯 Rust 重写，**不依赖 WebView2 / HTML / JS / Python 运行时**，以原生 GPU 渲染换取更低的常驻内存，同时保持一致的界面与动效。
+
+三个项目的关系：
+- [vicent-yx/easyDesktop](https://github.com/vicent-yx/easyDesktop)（原版）：Python + pywebview，界面为 HTML + CSS + JS，产品设计、界面与数据格式的源头，GPL-3.0。
+- [railgun20001mobai-cmyk/easyDesktop-tauri](https://github.com/railgun20001mobai-cmyk/easyDesktop-tauri)（Tauri 版）：由本项目作者基于原版完成的 Rust + Tauri v2 重写版，保留 WebView2 前端，GPL-3.0；TidyDesk 沿用了它验证过的功能行为、数据格式与界面资源约定。
+- TidyDesk（本仓库）：由同一作者在原版与 Tauri 版基础上，把界面层进一步改写为 GPUI 原生渲染的极低内存实现，不包含 Tauri / WebView2 / Python 运行时，GPL-3.0。
 
 ## ✨ 已实现
 
@@ -26,7 +31,7 @@ TidyDesk 是 [railgun20001mobai-cmyk/easyDesktop-tauri](https://github.com/railg
 | 🖱️ **打开与右键操作** | 单击 200ms 延迟打开（期间再次点击算双击）；双击按 `dbc_action` 决定「打开项目所在文件夹」或「打开项目」；普通点击清空选中与搜索框、Ctrl 切换选中；`of_s` 控制打开后是否收起面板；「打开文件所在位置」优先使用快捷方式真实路径；右键菜单含打开、打开所在位置、复制、粘贴（系统剪贴板 CF_HDROP，支持资源管理器互拷）、重命名（自动保留扩展名）、自定义/恢复图标、添加到组、删除（彻底删除 / 移到回收站），悬停首项/末项时高亮底色同步贴合菜单圆角（不会盖成方形）；右键菜单在光标右下留 6px 间距弹出，靠近面板右/下边缘自动翻到光标左侧/上方（保持 8px 安全边距）并从光标方向 4px 滑入淡入；菜单打开期间被右键的卡片/列表行保留高亮描边（含组视图卡片），明确当前操作对象；系统软件图标（此电脑 / 控制面板 / 回收站）不弹出右键菜单（其唯一可实现的操作为「打开」，与双击等价）；原生文件/颜色选择对话框（自定义图标、默认文件夹、背景图片、主题取色）统一在后台线程弹出并按 owner 显示在置顶面板之上，结果经事件队列回主线程应用（避免模态消息循环重入 GPUI tick 导致卡死闪退，弹窗期间锁定自动收起）；Shell 打开/定位/系统文件夹也改为后台线程执行；空白区右键：粘贴、新建（文件类型选择对话框）、新建组；应用组/分类设置/重命名/删除确认/解散应用组/组视图/新建文件等对话框均按原版样式与尺寸对齐 |
 | 🎨 **主题与背景** | 浅色 / 深色 / 3Z（内嵌 `zzz_bg.png` 主背景与面板底图）/ 自定义主题；自定义主题编辑器（主色、副色 + 透明度滑杆、纯色/渐变背景、主副标题色、12 套配色预设、取消/确认并应用、编辑时实时预览；取色使用系统颜色对话框）；主题卡片悬停显示编辑按钮，双击/右键卡片打开编辑器；背景模式「正常 / 透明 / 半透明增强」、毛玻璃与强度、自定义背景图片与磨砂强度，按原版规则灰显并显示不可用原因提示 |
 | 🎛️ **设置面板** | 原版同布局中置模态框（400px×80%，标题栏 10% + 内容区 90% 滚动）：开机自启动（写入/删除 HKCU Run 项，启动时按配置自动同步修复自启路径与禁用标记）与快速自启、全屏模式、防打扰、显示系统应用/隐藏文件、图片预览、打开后收起、呼出触发方式（含自定义组合键，点击输入框直接录制、Esc 取消、选「自定义」自动开始录制、按主键即保存生效）、触发区域判定、收起触发方式、窗口呼出位置、双击项目操作、默认文件夹、清理缓存、缩放比例滑杆、滑杆支持按住拖动连续调节、调整尺寸（点击后仅保留“点击完成调整”按钮，可拖拽窗口四边/四角缩放并自动记忆尺寸与位置到当前屏幕）、主题自动切换、背景模式、毛玻璃与效果强度、主题预览卡片、自定义背景（恢复默认/选择图片）与磨砂强度、版本号；全屏模式铺满整屏且点击内容区/侧栏空白处收起面板；设置面板与对话框带退场淡出（180ms 淡出上移），对话框遮罩随 springIn 透明度关键帧同步淡入、设置面板遮罩原地淡入淡出（不跟随面板位移，避免边缘露缝），设置项打开时 190ms 阶梯落入（30ms/项、上限 120ms）；下拉框为自绘浮层选项列表（130ms 轻量弹入、hover 高亮、点击外部/Esc 收起、空间不足向上展开）；不可用项按原版灰显禁用；设置页打开时屏蔽底层图标/分类/头部的悬停候选框与过渡动画，点击与右键也不会穿透到底层图标/分类 |
-| 💾 **数据兼容** | `config.json` / `user_class.json` / `user_groups.json` / `cl_data.json` 与 easyDesktop 同构，数据目录（可执行文件同目录）直接复制原版 `config.json`、`user_class.json`、`user_groups.json`、`cl_data.json`、`background/`、`desktopICO/` 即可无损迁移分类、组、图标缓存与窗口尺寸/位置记忆；原子写入与损坏备份；日志 `tidydesk.log` 512KB 轮转 |
+| 💾 **数据兼容** | `config.json` / `user_class.json` / `user_groups.json` / `cl_data.json` 与原版 easyDesktop 及 easyDesktop-tauri 同构，数据目录（可执行文件同目录）直接复制原版 `config.json`、`user_class.json`、`user_groups.json`、`cl_data.json`、`background/`、`desktopICO/` 即可无损迁移分类、组、图标缓存与窗口尺寸/位置记忆；原子写入与损坏备份；日志 `tidydesk.log` 512KB 轮转 |
 
 ## 🏗️ 技术实现
 
@@ -95,7 +100,7 @@ cargo build --release # 发布：默认隐藏启动，常驻托盘
 
 ## ⚠️ 当前差异与后续可完善
 
-这是下游重写版本，主要界面与功能已对齐 easyDesktop-tauri，仍有以下已知差异：
+TidyDesk 是 easyDesktop 的 GPUI 界面改写版，主要界面与功能已对齐 easyDesktop-tauri 与原版 easyDesktop，仍有以下已知差异：
 
 - GPUI Styled 暂不支持 transform/scale，原版依赖缩放的动画改用透明度 + 位移近似：面板内容缩放、对话框 `springIn` 的 scale 回弹（保留垂直回弹）、分类翻页/菜单/浮层的缩放、松手落位与选中项/拖拽虚槽的缩放弹跳、按钮按下 `scale(.97)` 均未实现或仅保留透明度/位移近似
 - 网格/列表视图切换沿用“立即切换布局 + 180ms 短淡入”的跟手方案，与原版“旧视图 110ms 退场 + 新视图 220ms 进场”的双段节奏不同（按使用反馈保留）
@@ -119,4 +124,5 @@ cargo build --release # 发布：默认隐藏启动，常驻托盘
 
 ## 📄 许可
 
-GPL-3.0，全文见 [LICENSE](LICENSE)。本项目衍生自 railgun20001mobai-cmyk/easyDesktop-tauri 与 vicent-yx/easyDesktop，沿用同一许可证；`assets/` 下的文件类型图标、主题预览图与 FontAwesome 图标字体（SIL OFL 1.1）沿用原项目，其权利人条款另行适用。
+- **代码许可**：本项目以 **GPL-3.0** 发布，全文见 [LICENSE](LICENSE)。TidyDesk 是 [vicent-yx/easyDesktop](https://github.com/vicent-yx/easyDesktop)（原版 Python + pywebview 实现，GPL-3.0）的界面改写版，同时在功能行为、数据格式与界面资源上沿用了 [railgun20001mobai-cmyk/easyDesktop-tauri](https://github.com/railgun20001mobai-cmyk/easyDesktop-tauri)（由本项目作者基于原版的 Rust + Tauri v2 重写版，GPL-3.0）。三者构成「原版 Python → Tauri 版 → GPUI 界面改写版」的衍生链：原版与 Tauri 版均为 GPL-3.0，本项目作为衍生作品沿用 GPL-3.0 分发，须保留许可证与版权声明并提供完整对应源码。
+- **第三方素材**：`assets/` 下的文件类型图标、主题预览图、3Z 主题背景/字体等素材沿用原项目，各自保留原权利人条款，不在本项目代码许可范围内；其中 FontAwesome 6 Solid 采用 SIL OFL 1.1，MiSans 字体版权归原权利人所有。内置 3Z 主题素材来自第三方游戏，再分发前建议自行替换或移除对应资源（`assets/zzz_bg.png`、`assets/fonts/zzz_font.ttf`、`assets/theme_previews/3z.png`）。
