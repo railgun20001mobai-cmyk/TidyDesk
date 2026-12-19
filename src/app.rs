@@ -1837,12 +1837,23 @@ impl TidyApp {
         let effective_scroll = self.scroll_y.clamp(0.0, max_scroll);
 
         // 菜单几何（对齐原版 .context-menu：min-width 180px，单项 padding 12px 20px）
+        // 弹出位置：光标右下留 6z 间距；靠右/下边缘时翻到光标左侧/上方，并保持 8z 窗口安全边距
         let menu_rect = self.menu.as_ref().map(|m| {
             let w_m = menu_width(&m.items, z);
             let row_h = menu_row_h(z);
             let h_m = m.items.len() as f32 * row_h;
-            let x = m.pos.0.min((w - w_m).max(0.0)).max(0.0);
-            let y = m.pos.1.min((h - h_m).max(0.0)).max(0.0);
+            let gap = 6.0 * z;
+            let margin = 8.0 * z;
+            let mut x = m.pos.0 + gap;
+            if x + w_m > w - margin {
+                x = m.pos.0 - gap - w_m;
+            }
+            let mut y = m.pos.1 + gap;
+            if y + h_m > h - margin {
+                y = m.pos.1 - gap - h_m;
+            }
+            let x = x.clamp(margin, (w - margin - w_m).max(margin));
+            let y = y.clamp(margin, (h - margin - h_m).max(margin));
             Rect::new(x, y, w_m, h_m)
         });
 

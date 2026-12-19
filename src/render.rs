@@ -181,6 +181,7 @@ impl TidyApp {
         icon_size: f32,
         hovered: bool,
         selected: bool,
+        menu_target: bool,
         content_origin: (f32, f32),
         ox: f32,
         oy: f32,
@@ -204,23 +205,27 @@ impl TidyApp {
             .items_center()
             .pt(px(pad_top))
             .px(px(pad_x))
-            .border(px(if selected { 2.0 } else { 1.0 }))
-            .border_color(if selected {
+            .border(px(if selected || menu_target { 2.0 } else { 1.0 }))
+            .border_color(if menu_target {
+                pal.accent
+            } else if selected {
                 pal.selected_border
             } else if hovered {
                 pal.card_border
             } else {
                 TRANSPARENT
             })
-            .bg(if selected {
+            .bg(if menu_target {
+                pal.accent_soft
+            } else if selected {
                 pal.selected_bg
             } else if hovered {
                 pal.card_hover
             } else {
                 TRANSPARENT
             })
-            .opacity((if hovered || selected { 1.0 } else { 0.9 }) * item_alpha);
-        if hovered {
+            .opacity((if hovered || selected || menu_target { 1.0 } else { 0.9 }) * item_alpha);
+        if hovered || menu_target {
             card = card.shadow_lg();
         }
         let icon_area = div()
@@ -298,6 +303,7 @@ impl TidyApp {
         oy: f32,
         hovered: bool,
         selected: bool,
+        menu_target: bool,
         pal: &Palette,
         z: f32,
         item_alpha: f32,
@@ -319,7 +325,9 @@ impl TidyApp {
             .flex_row()
             .items_center()
             .px(px(22.0 * z))
-            .bg(if selected {
+            .bg(if menu_target {
+                pal.accent_soft
+            } else if selected {
                 pal.selected_bg
             } else if hovered {
                 row_hover
@@ -327,10 +335,12 @@ impl TidyApp {
                 TRANSPARENT
             })
             .opacity(item_alpha);
-        if selected {
-            row = row
-                .border(px(2.0))
-                .border_color(pal.selected_border);
+        if menu_target || selected {
+            row = row.border(px(2.0)).border_color(if menu_target {
+                pal.accent
+            } else {
+                pal.selected_border
+            });
         } else {
             row = row.border_b_1().border_color(pal.divider);
         }
@@ -804,6 +814,11 @@ impl TidyApp {
                 }
             }
             let selected = self.selected.contains(&item.file_path);
+            // 右键菜单打开期间，被右键的卡片保留高亮描边，明确当前操作对象
+            let menu_target = matches!(
+                self.menu.as_ref().map(|m| &m.target),
+                Some(MenuTarget::Item(v)) if self.item_at_visible(*v).map(|it| it.file_path.as_str()) == Some(item.file_path.as_str())
+            );
             if self.view == ViewMode::Grid {
                 // hover 轻抬 2px + 图标放大 6%（原版 transform/scale，无变换矩阵时用尺寸和偏移近似）
                 oy -= 2.0 * layout.z * hover_card;
@@ -814,6 +829,7 @@ impl TidyApp {
                     icon_sz,
                     hovered,
                     selected,
+                    menu_target,
                     origin,
                     ox,
                     oy,
@@ -823,7 +839,7 @@ impl TidyApp {
                 ));
             } else {
                 children.push(self.render_item_row(
-                    item, *r, origin, ox, oy, hovered, selected, pal, layout.z, item_alpha,
+                    item, *r, origin, ox, oy, hovered, selected, menu_target, pal, layout.z, item_alpha,
                 ));
             }
         }
@@ -1076,16 +1092,21 @@ impl TidyApp {
             Some(HoverState::SubMenu(j)) => Some(j),
             _ => None,
         };
-        // 右键菜单 quickIn：130ms 淡入 + translateY(-4px→0)
-        let (m_alpha, m_dy) = if let Some(t) = self.menu_open_at {
+        // 右键菜单：130ms ease_enter 淡入，并从光标方向滑入 4z（右下展开时起始偏左上，翻转时方向相反）
+        let (m_alpha, m_dx, m_dy) = if let Some(t) = self.menu_open_at {
             let e = crate::motion::ease_enter(crate::motion::progress_ms(t, crate::motion::DUR_MENU));
-            (e, -4.0 * z * (1.0 - e))
+            let k = 1.0 - e;
+            let flipped_x = menu.menu_rect.x < menu.pos.0;
+            let flipped_y = menu.menu_rect.y < menu.pos.1;
+            let sx = if flipped_x { 4.0 } else { -4.0 };
+            let sy = if flipped_y { 4.0 } else { -4.0 };
+            (e, sx * z * k, sy * z * k)
         } else {
-            (1.0, 0.0)
+            (1.0, 0.0, 0.0)
         };
         let mut wrap = div()
             .absolute()
-            .left(px(0.0))
+            .left(px(m_dx))
             .top(px(m_dy))
             .w(px(layout.w))
             .h(px(layout.h))
@@ -1809,6 +1830,11 @@ impl TidyApp {
                         };
                         let ly = r.y - content.y + stagger_oy;
                         let hovered = self.hover == Some(HoverState::DialogRow(i));
+                        // 组视图内右键菜单打开时，被右键的卡片同样保留高亮描边
+                        let menu_target = matches!(
+                            self.menu.as_ref().map(|m| &m.target),
+                            Some(MenuTarget::GroupViewItem(p)) if p == &item.file_path
+                        );
                         let mut card = div()
                             .absolute()
                             .left(px(lx))
@@ -1821,12 +1847,24 @@ impl TidyApp {
                             .items_center()
                             .pt(px(20.0 * z))
                             .px(px(15.0 * z))
-                            .border_1()
-                            .border_color(if hovered { pal.card_border } else { TRANSPARENT })
-                            .bg(if hovered { pal.card_hover } else { TRANSPARENT })
-                            .opacity((if hovered { 1.0 } else { 0.9 }) * stagger_alpha)
+                            .border(px(if menu_target { 2.0 } else { 1.0 }))
+                            .border_color(if menu_target {
+                                pal.accent
+                            } else if hovered {
+                                pal.card_border
+                            } else {
+                                TRANSPARENT
+                            })
+                            .bg(if menu_target {
+                                pal.accent_soft
+                            } else if hovered {
+                                pal.card_hover
+                            } else {
+                                TRANSPARENT
+                            })
+                            .opacity((if hovered || menu_target { 1.0 } else { 0.9 }) * stagger_alpha)
                             .cursor_pointer();
-                        if hovered {
+                        if hovered || menu_target {
                             card = card.shadow_md();
                         }
                         card = card
