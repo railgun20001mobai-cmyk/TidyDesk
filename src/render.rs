@@ -969,6 +969,14 @@ impl TidyApp {
                 .bg(if hovered && !item.disabled { pal.menu_hover } else { TRANSPARENT })
                 .text_size(px(16.0 * z))
                 .text_color(if item.disabled { pal.text_dim } else { text_color });
+            // 悬停背景与菜单圆角对齐：首项只圆上边、末项只圆下边
+            // （GPUI 的圆角/overflow 裁剪不作用于子元素背景，否则悬停首尾项会盖住圆角变回方形）
+            if i == 0 {
+                row = row.rounded_t(px(8.0 * z));
+            }
+            if i + 1 == items.len() {
+                row = row.rounded_b(px(8.0 * z));
+            }
             row = row
                 .child(
                     div()
